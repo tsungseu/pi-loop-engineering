@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scaling-me"
+version = "0.1.0"
+license = {file = "LICENSE"}
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.22,<2", "Pillow", "PyYAML", "opencv-python-headless<4.12", "pypcd4>=1.3,<2", "av>=12", "mcap>=1.2,<2", "mcap-protobuf-support", "foxglove-schemas-protobuf"]
+
+[project.scripts]
+scaling-me = "scaling_me.cli:main"
+
+[project.optional-dependencies]
+lidar = ["onnxruntime>=1.17,<2"]
+
+[tool.setuptools]
+packages = ["scaling_me", "scaling_me.templates"]
+package-dir = {"scaling_me.templates" = "assets"}
+
+[tool.setuptools.package-data]
+"scaling_me.templates" = ["*.yaml"]

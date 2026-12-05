@@ -1,0 +1,18 @@
+backend:
+  factory: .plugin_template:build_mock
+  options: {}
+tasks: [boxes2d, boxes3d, lanes, point_semantics, point_instances]
+cameras: [front_wide]
+image_hw: [64, 96]
+batch_size: 2
+classes: {0: Car, 1: Pedestrian}
+score_min: 0.4
+nms_iou: 0.5
+# Model coordinates = Rz(yaw) @ vehicle coordinates + translation, metres/radians.
+model_from_vcs: {translation: [0, 0, 0], yaw: 0}
+tracking: {mode: associate, distance_m: 2.5, max_gap_frames: 1}
+# Source point class -> platform ID. Example subset of the upstream conversion table.
+semantic_map: {0: 1, 1: 3, 255: 20}
+semantic_names: {1: ground, 3: car, 20: Barrier_gates_and_gate_rods}
+lane_classes:
+  0: {type: solid, color: white, double_line: 'no', ignore: 'no', occlusion: visible}
