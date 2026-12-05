@@ -22,6 +22,8 @@ Start a new Codex thread and invoke `$loop-engineering status`. For native agent
 
 Remove the previous installation using its original host, including any Cursor local-plugin link, and register the marketplace above. Keep existing project evidence. Start a fresh workspace to validate the new installation and create a current authorization grant when starting a new task. Use `$loop-engineering status` for progress and `$loop-engineering knowledge` for knowledge queries. Version 0.8.1 ships one public skill for Codex. The former standalone release executor and the Claude Code/Cursor integrations are retired in this version.
 
+The full Linux regression matrix uses Ubuntu 22.04 and Node 22/24. The sealed 0.8.1 C++ profile expects compiler helpers under its declared system library roots. Distributions that place cc1plus under /usr/libexec/gcc can fail compiler preflight. Check the preflight result before running C++ evidence commands.
+
 ## Repository layout and license
 
 `plugins/` holds self-contained installable plugins. Future standalone skills and MCP servers can live in `skills/` and `mcp-servers/` as they become available. The [repository license](LICENSE) is AGPL-3.0-only. See the [component license](plugins/loop-engineering/LICENSE) and retained source notices for Loop Engineering.

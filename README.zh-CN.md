@@ -22,6 +22,8 @@ codex plugin list --marketplace uai-scaling-plugins
 
 先通过原宿主移除旧插件及用户创建的 Cursor 本地插件链接，再按上方步骤注册市场。保留已有项目记录，在新工作区验证安装，并在开启新任务时建立当前版本的授权。进度和知识查询分别使用 `$loop-engineering status` 与 `$loop-engineering knowledge`。0.8.1 提供一个 Codex 公开技能入口，旧版的独立发布执行器及 Claude Code、Cursor 集成在本版退役。
 
+Linux 全量回归使用 Ubuntu 22.04 和 Node 22/24。0.8.1 的 C++ 隔离配置从已声明的系统库目录加载编译器组件；把 cc1plus 放在 /usr/libexec/gcc 的发行版可能无法通过编译预检。运行 C++ 证据命令前先核对预检结果。
+
 ## 目录与许可
 
 `plugins/` 存放独立安装的插件。后续独立 Skill 和 MCP Server 在有可交付实现时分别放入 `skills/` 与 `mcp-servers/`。[仓库许可](LICENSE)为 AGPL-3.0-only。Loop Engineering 的许可和署名见[组件许可证](plugins/loop-engineering/LICENSE)及源码声明。

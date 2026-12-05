@@ -13,7 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        # The 0.8.1 isolation schema seals GCC helper roots under /usr/lib.
+        os: [ubuntu-22.04]
         node: [22, 24]
     runs-on: ${{ matrix.os }}
     env:
