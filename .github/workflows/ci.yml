@@ -4,12 +4,38 @@ on:
   push:
   pull_request:
 
+defaults:
+  run:
+    working-directory: plugins/loop-engineering
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The 0.8.1 isolation schema seals GCC helper roots under /usr/lib.
+        os: [ubuntu-22.04]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    env:
+      PAI_REQUIRE_LINUX_ISOLATION: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: plugins/loop-engineering/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap g++
+      - run: npm test
+      - run: git diff --check
+      - run: node ../../.github/check-marketplace.mjs
+  portable-contracts:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
         node: [22, 24]
     runs-on: ${{ matrix.os }}
     steps:
@@ -18,8 +44,11 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+          cache-dependency-path: plugins/loop-engineering/package-lock.json
       - run: npm ci --ignore-scripts
-      - run: npm test
-      - run: npm run validate:plugin:codex
+      - run: npm run typecheck
+      - run: npm run schema:check
+      - run: npm run check:dist
       - run: npm run validate:plugin
       - run: git diff --check
+      - run: node ../../.github/check-marketplace.mjs

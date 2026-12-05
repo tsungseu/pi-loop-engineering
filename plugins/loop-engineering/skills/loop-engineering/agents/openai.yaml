@@ -1,0 +1,22 @@
+# Loop Engineering - AI-assisted engineering with reviewed plans and verified outcomes.
+# Copyright (c) 2026 Tsung Xu
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, version 3 of the License.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# Dual-licensed: AGPL-3.0-only OR a separate commercial license.
+
+interface:
+  display_name: "Loop Engineering"
+  short_description: "Persistent implementation, planning and review loops"
+  default_prompt: "Use $loop-engineering for this task, preserving its implementation, planning or review scope, with independent reviews and project knowledge."
+policy:
+  allow_implicit_invocation: true

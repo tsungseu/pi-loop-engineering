@@ -1,0 +1,32 @@
+{
+  "name": "loop-engineering",
+  "version": "0.8.1+codex.20261104061931",
+  "license": "AGPL-3.0-only",
+  "description": "From Prompt Engineering to Loop Engineering.",
+  "author": {
+    "name": "xucong"
+  },
+  "keywords": [
+    "loop-engineering",
+    "ai",
+    "software-engineering",
+    "verification",
+    "knowledge-evolution",
+    "adversarial-review"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Loop Engineering",
+    "shortDescription": "From Prompt Engineering to Loop Engineering.",
+    "longDescription": "AI-assisted engineering through one Loop Engineering skill: persistent implementation, planning and review tasks, bounded independent agents, read-only progress snapshots, verified reports or immutable engineering Handoff, and reviewed project knowledge.",
+    "developerName": "xucong",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "$loop-engineering implement the task with reviewed planning, bounded agents, verification, and project knowledge."
+    ]
+  }
+}

@@ -1,0 +1,1861 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://physical-ai-loop-engineering.local/schemas/validation-environment.schema.json",
+  "title": "Bounded ROS 2 Native Validation Environment",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "profile",
+    "ros_distro",
+    "compiler",
+    "requirements",
+    "runtime_probe"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "profile": {
+      "const": "ros2-native"
+    },
+    "ros_distro": {
+      "const": "humble"
+    },
+    "compiler": {
+      "enum": [
+        "/usr/bin/c++",
+        "/usr/bin/g++"
+      ]
+    },
+    "requirements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cmake_packages",
+        "pkg_config_packages",
+        "python_modules"
+      ],
+      "properties": {
+        "cmake_packages": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+          }
+        },
+        "pkg_config_packages": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+          }
+        },
+        "python_modules": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+          }
+        }
+      }
+    },
+    "runtime_probe": {
+      "enum": [
+        "build-only",
+        "ros2-loopback"
+      ]
+    }
+  },
+  "$defs": {
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "profile",
+        "request",
+        "request_digest",
+        "profile_digest",
+        "environment_digest",
+        "closure_manifest_digest",
+        "status",
+        "probes",
+        "failure_stage",
+        "diagnostics",
+        "digest"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "profile": {
+          "const": "ros2-native"
+        },
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schema_version",
+            "profile",
+            "ros_distro",
+            "compiler",
+            "requirements",
+            "runtime_probe"
+          ],
+          "properties": {
+            "schema_version": {
+              "const": 1
+            },
+            "profile": {
+              "const": "ros2-native"
+            },
+            "ros_distro": {
+              "const": "humble"
+            },
+            "compiler": {
+              "enum": [
+                "/usr/bin/c++",
+                "/usr/bin/g++"
+              ]
+            },
+            "requirements": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "cmake_packages",
+                "pkg_config_packages",
+                "python_modules"
+              ],
+              "properties": {
+                "cmake_packages": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                  }
+                },
+                "pkg_config_packages": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                  }
+                },
+                "python_modules": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+                  }
+                }
+              }
+            },
+            "runtime_probe": {
+              "enum": [
+                "build-only",
+                "ros2-loopback"
+              ]
+            }
+          }
+        },
+        "request_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "profile_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "environment_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "closure_manifest_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "status": {
+          "enum": [
+            "READY",
+            "NOT_READY"
+          ]
+        },
+        "probes": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "argv",
+              "exit_code",
+              "exit_signal",
+              "termination_path",
+              "stdout",
+              "stderr",
+              "stage"
+            ],
+            "properties": {
+              "argv": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "exit_code": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "exit_signal": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "termination_path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "stdout": {
+                "type": "string"
+              },
+              "stderr": {
+                "type": "string"
+              },
+              "stage": {
+                "enum": [
+                  "ISOLATION_SETUP",
+                  "TOOLS",
+                  "DEPENDENCIES",
+                  "CMAKE_BUILD",
+                  "ROS_RUNTIME"
+                ]
+              }
+            }
+          }
+        },
+        "failure_stage": {
+          "enum": [
+            "DEPENDENCY_RESOLUTION",
+            "ISOLATION_SETUP",
+            "TOOLS",
+            "DEPENDENCIES",
+            "CMAKE_BUILD",
+            "ROS_RUNTIME",
+            null
+          ]
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "READY"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "profile",
+              "request",
+              "request_digest",
+              "profile_digest",
+              "environment_digest",
+              "closure_manifest_digest",
+              "status",
+              "probes",
+              "failure_stage",
+              "diagnostics",
+              "digest"
+            ],
+            "properties": {
+              "schema_version": {
+                "const": 1
+              },
+              "profile": {
+                "const": "ros2-native"
+              },
+              "request": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "schema_version",
+                  "profile",
+                  "ros_distro",
+                  "compiler",
+                  "requirements",
+                  "runtime_probe"
+                ],
+                "properties": {
+                  "schema_version": {
+                    "const": 1
+                  },
+                  "profile": {
+                    "const": "ros2-native"
+                  },
+                  "ros_distro": {
+                    "const": "humble"
+                  },
+                  "compiler": {
+                    "enum": [
+                      "/usr/bin/c++",
+                      "/usr/bin/g++"
+                    ]
+                  },
+                  "requirements": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "cmake_packages",
+                      "pkg_config_packages",
+                      "python_modules"
+                    ],
+                    "properties": {
+                      "cmake_packages": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                        }
+                      },
+                      "pkg_config_packages": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                        }
+                      },
+                      "python_modules": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+                        }
+                      }
+                    }
+                  },
+                  "runtime_probe": {
+                    "enum": [
+                      "build-only",
+                      "ros2-loopback"
+                    ]
+                  }
+                }
+              },
+              "request_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "profile_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "environment_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "closure_manifest_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "status": {
+                "enum": [
+                  "READY",
+                  "NOT_READY"
+                ]
+              },
+              "probes": {
+                "oneOf": [
+                  {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "prefixItems": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "argv",
+                          "exit_code",
+                          "exit_signal",
+                          "termination_path",
+                          "stdout",
+                          "stderr",
+                          "stage"
+                        ],
+                        "properties": {
+                          "argv": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "exit_code": {
+                            "const": 0
+                          },
+                          "exit_signal": {
+                            "type": "null"
+                          },
+                          "termination_path": {
+                            "const": "NATURAL_EXIT"
+                          },
+                          "stdout": {
+                            "type": "string"
+                          },
+                          "stderr": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "const": "TOOLS"
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "argv",
+                          "exit_code",
+                          "exit_signal",
+                          "termination_path",
+                          "stdout",
+                          "stderr",
+                          "stage"
+                        ],
+                        "properties": {
+                          "argv": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "exit_code": {
+                            "const": 0
+                          },
+                          "exit_signal": {
+                            "type": "null"
+                          },
+                          "termination_path": {
+                            "const": "NATURAL_EXIT"
+                          },
+                          "stdout": {
+                            "type": "string"
+                          },
+                          "stderr": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "const": "DEPENDENCIES"
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "argv",
+                          "exit_code",
+                          "exit_signal",
+                          "termination_path",
+                          "stdout",
+                          "stderr",
+                          "stage"
+                        ],
+                        "properties": {
+                          "argv": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "exit_code": {
+                            "const": 0
+                          },
+                          "exit_signal": {
+                            "type": "null"
+                          },
+                          "termination_path": {
+                            "const": "NATURAL_EXIT"
+                          },
+                          "stdout": {
+                            "type": "string"
+                          },
+                          "stderr": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "const": "CMAKE_BUILD"
+                          }
+                        }
+                      }
+                    ],
+                    "items": false
+                  },
+                  {
+                    "type": "array",
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "prefixItems": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "argv",
+                          "exit_code",
+                          "exit_signal",
+                          "termination_path",
+                          "stdout",
+                          "stderr",
+                          "stage"
+                        ],
+                        "properties": {
+                          "argv": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "exit_code": {
+                            "const": 0
+                          },
+                          "exit_signal": {
+                            "type": "null"
+                          },
+                          "termination_path": {
+                            "const": "NATURAL_EXIT"
+                          },
+                          "stdout": {
+                            "type": "string"
+                          },
+                          "stderr": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "const": "TOOLS"
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "argv",
+                          "exit_code",
+                          "exit_signal",
+                          "termination_path",
+                          "stdout",
+                          "stderr",
+                          "stage"
+                        ],
+                        "properties": {
+                          "argv": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "exit_code": {
+                            "const": 0
+                          },
+                          "exit_signal": {
+                            "type": "null"
+                          },
+                          "termination_path": {
+                            "const": "NATURAL_EXIT"
+                          },
+                          "stdout": {
+                            "type": "string"
+                          },
+                          "stderr": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "const": "DEPENDENCIES"
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "argv",
+                          "exit_code",
+                          "exit_signal",
+                          "termination_path",
+                          "stdout",
+                          "stderr",
+                          "stage"
+                        ],
+                        "properties": {
+                          "argv": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "exit_code": {
+                            "const": 0
+                          },
+                          "exit_signal": {
+                            "type": "null"
+                          },
+                          "termination_path": {
+                            "const": "NATURAL_EXIT"
+                          },
+                          "stdout": {
+                            "type": "string"
+                          },
+                          "stderr": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "const": "CMAKE_BUILD"
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "argv",
+                          "exit_code",
+                          "exit_signal",
+                          "termination_path",
+                          "stdout",
+                          "stderr",
+                          "stage"
+                        ],
+                        "properties": {
+                          "argv": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "exit_code": {
+                            "const": 0
+                          },
+                          "exit_signal": {
+                            "type": "null"
+                          },
+                          "termination_path": {
+                            "const": "NATURAL_EXIT"
+                          },
+                          "stdout": {
+                            "type": "string"
+                          },
+                          "stderr": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "const": "ROS_RUNTIME"
+                          }
+                        }
+                      }
+                    ],
+                    "items": false
+                  }
+                ]
+              },
+              "failure_stage": {
+                "type": "null"
+              },
+              "diagnostics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "type": "object",
+                  "properties": {
+                    "schema_version": {
+                      "const": 1
+                    },
+                    "profile": {
+                      "const": "ros2-native"
+                    },
+                    "request": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "schema_version",
+                        "profile",
+                        "ros_distro",
+                        "compiler",
+                        "requirements",
+                        "runtime_probe"
+                      ],
+                      "properties": {
+                        "schema_version": {
+                          "const": 1
+                        },
+                        "profile": {
+                          "const": "ros2-native"
+                        },
+                        "ros_distro": {
+                          "const": "humble"
+                        },
+                        "compiler": {
+                          "enum": [
+                            "/usr/bin/c++",
+                            "/usr/bin/g++"
+                          ]
+                        },
+                        "requirements": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "cmake_packages",
+                            "pkg_config_packages",
+                            "python_modules"
+                          ],
+                          "properties": {
+                            "cmake_packages": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                              }
+                            },
+                            "pkg_config_packages": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                              }
+                            },
+                            "python_modules": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+                              }
+                            }
+                          }
+                        },
+                        "runtime_probe": {
+                          "const": "build-only"
+                        }
+                      }
+                    },
+                    "request_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "profile_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "environment_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "closure_manifest_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "status": {
+                      "enum": [
+                        "READY",
+                        "NOT_READY"
+                      ]
+                    },
+                    "probes": {
+                      "type": "array",
+                      "maxItems": 5,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "argv",
+                          "exit_code",
+                          "exit_signal",
+                          "termination_path",
+                          "stdout",
+                          "stderr",
+                          "stage"
+                        ],
+                        "properties": {
+                          "argv": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "exit_code": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          },
+                          "exit_signal": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "termination_path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "stdout": {
+                            "type": "string"
+                          },
+                          "stderr": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "enum": [
+                              "ISOLATION_SETUP",
+                              "TOOLS",
+                              "DEPENDENCIES",
+                              "CMAKE_BUILD",
+                              "ROS_RUNTIME"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "failure_stage": {
+                      "enum": [
+                        "DEPENDENCY_RESOLUTION",
+                        "ISOLATION_SETUP",
+                        "TOOLS",
+                        "DEPENDENCIES",
+                        "CMAKE_BUILD",
+                        "ROS_RUNTIME",
+                        null
+                      ]
+                    },
+                    "diagnostics": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "request"
+                  ],
+                  "additionalProperties": false
+                },
+                "then": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "schema_version",
+                    "profile",
+                    "request",
+                    "request_digest",
+                    "profile_digest",
+                    "environment_digest",
+                    "closure_manifest_digest",
+                    "status",
+                    "probes",
+                    "failure_stage",
+                    "diagnostics",
+                    "digest"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": 1
+                    },
+                    "profile": {
+                      "const": "ros2-native"
+                    },
+                    "request": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "schema_version",
+                        "profile",
+                        "ros_distro",
+                        "compiler",
+                        "requirements",
+                        "runtime_probe"
+                      ],
+                      "properties": {
+                        "schema_version": {
+                          "const": 1
+                        },
+                        "profile": {
+                          "const": "ros2-native"
+                        },
+                        "ros_distro": {
+                          "const": "humble"
+                        },
+                        "compiler": {
+                          "enum": [
+                            "/usr/bin/c++",
+                            "/usr/bin/g++"
+                          ]
+                        },
+                        "requirements": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "cmake_packages",
+                            "pkg_config_packages",
+                            "python_modules"
+                          ],
+                          "properties": {
+                            "cmake_packages": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                              }
+                            },
+                            "pkg_config_packages": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                              }
+                            },
+                            "python_modules": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+                              }
+                            }
+                          }
+                        },
+                        "runtime_probe": {
+                          "enum": [
+                            "build-only",
+                            "ros2-loopback"
+                          ]
+                        }
+                      }
+                    },
+                    "request_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "profile_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "environment_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "closure_manifest_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "status": {
+                      "enum": [
+                        "READY",
+                        "NOT_READY"
+                      ]
+                    },
+                    "probes": {
+                      "type": "array",
+                      "minItems": 3,
+                      "maxItems": 3,
+                      "prefixItems": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "argv",
+                            "exit_code",
+                            "exit_signal",
+                            "termination_path",
+                            "stdout",
+                            "stderr",
+                            "stage"
+                          ],
+                          "properties": {
+                            "argv": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "exit_code": {
+                              "const": 0
+                            },
+                            "exit_signal": {
+                              "type": "null"
+                            },
+                            "termination_path": {
+                              "const": "NATURAL_EXIT"
+                            },
+                            "stdout": {
+                              "type": "string"
+                            },
+                            "stderr": {
+                              "type": "string"
+                            },
+                            "stage": {
+                              "const": "TOOLS"
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "argv",
+                            "exit_code",
+                            "exit_signal",
+                            "termination_path",
+                            "stdout",
+                            "stderr",
+                            "stage"
+                          ],
+                          "properties": {
+                            "argv": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "exit_code": {
+                              "const": 0
+                            },
+                            "exit_signal": {
+                              "type": "null"
+                            },
+                            "termination_path": {
+                              "const": "NATURAL_EXIT"
+                            },
+                            "stdout": {
+                              "type": "string"
+                            },
+                            "stderr": {
+                              "type": "string"
+                            },
+                            "stage": {
+                              "const": "DEPENDENCIES"
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "argv",
+                            "exit_code",
+                            "exit_signal",
+                            "termination_path",
+                            "stdout",
+                            "stderr",
+                            "stage"
+                          ],
+                          "properties": {
+                            "argv": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "exit_code": {
+                              "const": 0
+                            },
+                            "exit_signal": {
+                              "type": "null"
+                            },
+                            "termination_path": {
+                              "const": "NATURAL_EXIT"
+                            },
+                            "stdout": {
+                              "type": "string"
+                            },
+                            "stderr": {
+                              "type": "string"
+                            },
+                            "stage": {
+                              "const": "CMAKE_BUILD"
+                            }
+                          }
+                        }
+                      ],
+                      "items": false
+                    },
+                    "failure_stage": {
+                      "enum": [
+                        "DEPENDENCY_RESOLUTION",
+                        "ISOLATION_SETUP",
+                        "TOOLS",
+                        "DEPENDENCIES",
+                        "CMAKE_BUILD",
+                        "ROS_RUNTIME",
+                        null
+                      ]
+                    },
+                    "diagnostics": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "type": "object",
+                  "properties": {
+                    "schema_version": {
+                      "const": 1
+                    },
+                    "profile": {
+                      "const": "ros2-native"
+                    },
+                    "request": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "schema_version",
+                        "profile",
+                        "ros_distro",
+                        "compiler",
+                        "requirements",
+                        "runtime_probe"
+                      ],
+                      "properties": {
+                        "schema_version": {
+                          "const": 1
+                        },
+                        "profile": {
+                          "const": "ros2-native"
+                        },
+                        "ros_distro": {
+                          "const": "humble"
+                        },
+                        "compiler": {
+                          "enum": [
+                            "/usr/bin/c++",
+                            "/usr/bin/g++"
+                          ]
+                        },
+                        "requirements": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "cmake_packages",
+                            "pkg_config_packages",
+                            "python_modules"
+                          ],
+                          "properties": {
+                            "cmake_packages": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                              }
+                            },
+                            "pkg_config_packages": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                              }
+                            },
+                            "python_modules": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+                              }
+                            }
+                          }
+                        },
+                        "runtime_probe": {
+                          "const": "ros2-loopback"
+                        }
+                      }
+                    },
+                    "request_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "profile_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "environment_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "closure_manifest_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "status": {
+                      "enum": [
+                        "READY",
+                        "NOT_READY"
+                      ]
+                    },
+                    "probes": {
+                      "type": "array",
+                      "maxItems": 5,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "argv",
+                          "exit_code",
+                          "exit_signal",
+                          "termination_path",
+                          "stdout",
+                          "stderr",
+                          "stage"
+                        ],
+                        "properties": {
+                          "argv": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "exit_code": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          },
+                          "exit_signal": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "termination_path": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "stdout": {
+                            "type": "string"
+                          },
+                          "stderr": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "enum": [
+                              "ISOLATION_SETUP",
+                              "TOOLS",
+                              "DEPENDENCIES",
+                              "CMAKE_BUILD",
+                              "ROS_RUNTIME"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "failure_stage": {
+                      "enum": [
+                        "DEPENDENCY_RESOLUTION",
+                        "ISOLATION_SETUP",
+                        "TOOLS",
+                        "DEPENDENCIES",
+                        "CMAKE_BUILD",
+                        "ROS_RUNTIME",
+                        null
+                      ]
+                    },
+                    "diagnostics": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "request"
+                  ],
+                  "additionalProperties": false
+                },
+                "then": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "schema_version",
+                    "profile",
+                    "request",
+                    "request_digest",
+                    "profile_digest",
+                    "environment_digest",
+                    "closure_manifest_digest",
+                    "status",
+                    "probes",
+                    "failure_stage",
+                    "diagnostics",
+                    "digest"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": 1
+                    },
+                    "profile": {
+                      "const": "ros2-native"
+                    },
+                    "request": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "schema_version",
+                        "profile",
+                        "ros_distro",
+                        "compiler",
+                        "requirements",
+                        "runtime_probe"
+                      ],
+                      "properties": {
+                        "schema_version": {
+                          "const": 1
+                        },
+                        "profile": {
+                          "const": "ros2-native"
+                        },
+                        "ros_distro": {
+                          "const": "humble"
+                        },
+                        "compiler": {
+                          "enum": [
+                            "/usr/bin/c++",
+                            "/usr/bin/g++"
+                          ]
+                        },
+                        "requirements": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "cmake_packages",
+                            "pkg_config_packages",
+                            "python_modules"
+                          ],
+                          "properties": {
+                            "cmake_packages": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                              }
+                            },
+                            "pkg_config_packages": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                              }
+                            },
+                            "python_modules": {
+                              "type": "array",
+                              "maxItems": 64,
+                              "uniqueItems": true,
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+                              }
+                            }
+                          }
+                        },
+                        "runtime_probe": {
+                          "enum": [
+                            "build-only",
+                            "ros2-loopback"
+                          ]
+                        }
+                      }
+                    },
+                    "request_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "profile_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "environment_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "closure_manifest_digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "digest": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "status": {
+                      "enum": [
+                        "READY",
+                        "NOT_READY"
+                      ]
+                    },
+                    "probes": {
+                      "type": "array",
+                      "minItems": 4,
+                      "maxItems": 4,
+                      "prefixItems": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "argv",
+                            "exit_code",
+                            "exit_signal",
+                            "termination_path",
+                            "stdout",
+                            "stderr",
+                            "stage"
+                          ],
+                          "properties": {
+                            "argv": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "exit_code": {
+                              "const": 0
+                            },
+                            "exit_signal": {
+                              "type": "null"
+                            },
+                            "termination_path": {
+                              "const": "NATURAL_EXIT"
+                            },
+                            "stdout": {
+                              "type": "string"
+                            },
+                            "stderr": {
+                              "type": "string"
+                            },
+                            "stage": {
+                              "const": "TOOLS"
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "argv",
+                            "exit_code",
+                            "exit_signal",
+                            "termination_path",
+                            "stdout",
+                            "stderr",
+                            "stage"
+                          ],
+                          "properties": {
+                            "argv": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "exit_code": {
+                              "const": 0
+                            },
+                            "exit_signal": {
+                              "type": "null"
+                            },
+                            "termination_path": {
+                              "const": "NATURAL_EXIT"
+                            },
+                            "stdout": {
+                              "type": "string"
+                            },
+                            "stderr": {
+                              "type": "string"
+                            },
+                            "stage": {
+                              "const": "DEPENDENCIES"
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "argv",
+                            "exit_code",
+                            "exit_signal",
+                            "termination_path",
+                            "stdout",
+                            "stderr",
+                            "stage"
+                          ],
+                          "properties": {
+                            "argv": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "exit_code": {
+                              "const": 0
+                            },
+                            "exit_signal": {
+                              "type": "null"
+                            },
+                            "termination_path": {
+                              "const": "NATURAL_EXIT"
+                            },
+                            "stdout": {
+                              "type": "string"
+                            },
+                            "stderr": {
+                              "type": "string"
+                            },
+                            "stage": {
+                              "const": "CMAKE_BUILD"
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "argv",
+                            "exit_code",
+                            "exit_signal",
+                            "termination_path",
+                            "stdout",
+                            "stderr",
+                            "stage"
+                          ],
+                          "properties": {
+                            "argv": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "exit_code": {
+                              "const": 0
+                            },
+                            "exit_signal": {
+                              "type": "null"
+                            },
+                            "termination_path": {
+                              "const": "NATURAL_EXIT"
+                            },
+                            "stdout": {
+                              "type": "string"
+                            },
+                            "stderr": {
+                              "type": "string"
+                            },
+                            "stage": {
+                              "const": "ROS_RUNTIME"
+                            }
+                          }
+                        }
+                      ],
+                      "items": false
+                    },
+                    "failure_stage": {
+                      "enum": [
+                        "DEPENDENCY_RESOLUTION",
+                        "ISOLATION_SETUP",
+                        "TOOLS",
+                        "DEPENDENCIES",
+                        "CMAKE_BUILD",
+                        "ROS_RUNTIME",
+                        null
+                      ]
+                    },
+                    "diagnostics": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "else": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "schema_version",
+              "profile",
+              "request",
+              "request_digest",
+              "profile_digest",
+              "environment_digest",
+              "closure_manifest_digest",
+              "status",
+              "probes",
+              "failure_stage",
+              "diagnostics",
+              "digest"
+            ],
+            "properties": {
+              "schema_version": {
+                "const": 1
+              },
+              "profile": {
+                "const": "ros2-native"
+              },
+              "request": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "schema_version",
+                  "profile",
+                  "ros_distro",
+                  "compiler",
+                  "requirements",
+                  "runtime_probe"
+                ],
+                "properties": {
+                  "schema_version": {
+                    "const": 1
+                  },
+                  "profile": {
+                    "const": "ros2-native"
+                  },
+                  "ros_distro": {
+                    "const": "humble"
+                  },
+                  "compiler": {
+                    "enum": [
+                      "/usr/bin/c++",
+                      "/usr/bin/g++"
+                    ]
+                  },
+                  "requirements": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "cmake_packages",
+                      "pkg_config_packages",
+                      "python_modules"
+                    ],
+                    "properties": {
+                      "cmake_packages": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                        }
+                      },
+                      "pkg_config_packages": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9_+.-]{0,95}$"
+                        }
+                      },
+                      "python_modules": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"
+                        }
+                      }
+                    }
+                  },
+                  "runtime_probe": {
+                    "enum": [
+                      "build-only",
+                      "ros2-loopback"
+                    ]
+                  }
+                }
+              },
+              "request_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "profile_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "environment_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "closure_manifest_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "status": {
+                "enum": [
+                  "READY",
+                  "NOT_READY"
+                ]
+              },
+              "probes": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "argv",
+                    "exit_code",
+                    "exit_signal",
+                    "termination_path",
+                    "stdout",
+                    "stderr",
+                    "stage"
+                  ],
+                  "properties": {
+                    "argv": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "exit_code": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "exit_signal": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "termination_path": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "stdout": {
+                      "type": "string"
+                    },
+                    "stderr": {
+                      "type": "string"
+                    },
+                    "stage": {
+                      "enum": [
+                        "ISOLATION_SETUP",
+                        "TOOLS",
+                        "DEPENDENCIES",
+                        "CMAKE_BUILD",
+                        "ROS_RUNTIME"
+                      ]
+                    }
+                  }
+                }
+              },
+              "failure_stage": {
+                "enum": [
+                  "DEPENDENCY_RESOLUTION",
+                  "ISOLATION_SETUP",
+                  "TOOLS",
+                  "DEPENDENCIES",
+                  "CMAKE_BUILD",
+                  "ROS_RUNTIME"
+                ]
+              },
+              "diagnostics": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

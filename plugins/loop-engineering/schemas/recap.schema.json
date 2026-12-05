@@ -1,0 +1,281 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://physical-ai-loop-engineering.local/schemas/recap.schema.json",
+  "title": "Source-bound Loop recap",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "loop_id",
+    "source_kind",
+    "source_digest",
+    "source_state",
+    "source_head_sha",
+    "markdown_language",
+    "completed_work_items",
+    "verification",
+    "evidence_scope",
+    "remaining",
+    "resume_entry",
+    "lessons",
+    "proposal_outcome",
+    "proposal_ids",
+    "proposal_error",
+    "proposal_authority",
+    "created_at",
+    "digest",
+    "task_kind",
+    "source_snapshot_digest"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "loop_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$"
+    },
+    "source_kind": {
+      "enum": [
+        "HANDOFF",
+        "CHECKPOINT"
+      ]
+    },
+    "source_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "source_state": {
+      "enum": [
+        "COMPLETE",
+        "PAUSED",
+        "BLOCKED"
+      ]
+    },
+    "source_head_sha": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1
+    },
+    "markdown_language": {
+      "enum": [
+        "en-US",
+        "zh-CN"
+      ]
+    },
+    "completed_work_items": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "verification": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "evidence_id",
+          "result",
+          "record_digest",
+          "kind"
+        ],
+        "properties": {
+          "evidence_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "result": {
+            "enum": [
+              "PASS",
+              "FAIL",
+              "NOT_RUN",
+              "PRE_EXISTING",
+              "OBSERVED"
+            ]
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "record_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "kind": {
+            "enum": [
+              "COMMAND",
+              "OBSERVATION"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "COMMAND"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "exit_code"
+              ],
+              "properties": {
+                "result": {
+                  "enum": [
+                    "PASS",
+                    "FAIL",
+                    "NOT_RUN",
+                    "PRE_EXISTING"
+                  ]
+                },
+                "exit_code": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "result": {
+                  "const": "OBSERVED"
+                }
+              },
+              "not": {
+                "required": [
+                  "exit_code"
+                ],
+                "properties": {
+                  "exit_code": {}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "evidence_scope": {
+      "const": "HISTORICAL_SOURCE"
+    },
+    "remaining": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "resume_entry": {
+      "type": "string",
+      "minLength": 1
+    },
+    "lessons": {
+      "type": "array",
+      "items": {
+        "$ref": "https://physical-ai-loop-engineering.local/schemas/knowledge-proposal.schema.json#/properties/content"
+      }
+    },
+    "proposal_outcome": {
+      "enum": [
+        "NOT_AUTHORIZED",
+        "NO_NEW_LESSONS",
+        "CREATED",
+        "FAILED",
+        "NOT_COMPLETED"
+      ]
+    },
+    "proposal_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "proposal_error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "proposal_authority": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authorized",
+        "basis",
+        "request_digest",
+        "authorization_digest",
+        "policy_digest"
+      ],
+      "properties": {
+        "authorized": {
+          "type": "boolean"
+        },
+        "basis": {
+          "enum": [
+            "REQUEST",
+            "PROJECT_POLICY",
+            "EXISTING_GRANT",
+            "NONE"
+          ]
+        },
+        "request_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "authorization_digest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy_digest": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "created_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "task_kind": {
+      "enum": [
+        "IMPLEMENT",
+        "PLAN",
+        "REVIEW"
+      ]
+    },
+    "source_snapshot_digest": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

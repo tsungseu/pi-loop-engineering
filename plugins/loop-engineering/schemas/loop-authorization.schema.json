@@ -1,0 +1,299 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://physical-ai-loop-engineering.local/schemas/loop-authorization.schema.json",
+  "title": "Loop authorization",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "loop_id",
+    "repository_id",
+    "repository_root",
+    "task_scope_digest",
+    "request_digest",
+    "source",
+    "source_policy_digest",
+    "proposal_authorized",
+    "proposal_source",
+    "proposal_policy_digest",
+    "granted_at",
+    "digest",
+    "entry_contract_version",
+    "capabilities",
+    "task_kind",
+    "authority_revision"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 3
+    },
+    "loop_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$"
+    },
+    "repository_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "repository_root": {
+      "type": "string",
+      "minLength": 1
+    },
+    "task_scope_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "request_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "source": {
+      "enum": [
+        "EXACT_COMMAND",
+        "NATURAL_LANGUAGE",
+        "PROJECT_POLICY"
+      ]
+    },
+    "source_policy_digest": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "proposal_authorized": {
+      "type": "boolean"
+    },
+    "proposal_source": {
+      "enum": [
+        "REQUEST",
+        "PROJECT_POLICY",
+        "NONE"
+      ]
+    },
+    "proposal_policy_digest": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "granted_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "entry_contract_version": {
+      "const": "0.6.0"
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "proposal",
+        "knowledge_adoption",
+        "plan_revision",
+        "control_write",
+        "source_write"
+      ],
+      "properties": {
+        "proposal": {
+          "type": "boolean"
+        },
+        "knowledge_adoption": {
+          "type": "boolean"
+        },
+        "plan_revision": {
+          "type": "boolean"
+        },
+        "control_write": {
+          "type": "boolean"
+        },
+        "source_write": {
+          "type": "boolean"
+        }
+      }
+    },
+    "task_kind": {
+      "enum": [
+        "IMPLEMENT",
+        "PLAN",
+        "REVIEW"
+      ]
+    },
+    "authority_revision": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "proposal_authorized": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "capabilities": {
+            "properties": {
+              "proposal": {
+                "const": true
+              },
+              "knowledge_adoption": {
+                "type": "boolean"
+              },
+              "plan_revision": {
+                "type": "boolean"
+              },
+              "control_write": {
+                "type": "boolean"
+              },
+              "source_write": {
+                "type": "boolean"
+              }
+            },
+            "type": "object",
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "proposal_authorized": {
+            "const": false
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "capabilities": {
+            "properties": {
+              "proposal": {
+                "const": false
+              },
+              "knowledge_adoption": {
+                "type": "boolean"
+              },
+              "plan_revision": {
+                "type": "boolean"
+              },
+              "control_write": {
+                "type": "boolean"
+              },
+              "source_write": {
+                "type": "boolean"
+              }
+            },
+            "type": "object",
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "task_kind": {
+            "enum": [
+              "PLAN",
+              "REVIEW"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "capabilities": {
+            "properties": {
+              "source_write": {
+                "const": false
+              },
+              "plan_revision": {
+                "const": false
+              },
+              "control_write": {
+                "type": "boolean"
+              },
+              "proposal": {
+                "type": "boolean"
+              },
+              "knowledge_adoption": {
+                "type": "boolean"
+              }
+            },
+            "type": "object",
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "capabilities": {
+            "properties": {
+              "control_write": {
+                "const": false
+              },
+              "proposal": {
+                "type": "boolean"
+              },
+              "knowledge_adoption": {
+                "type": "boolean"
+              },
+              "plan_revision": {
+                "type": "boolean"
+              },
+              "source_write": {
+                "type": "boolean"
+              }
+            },
+            "type": "object",
+            "additionalProperties": false
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "capabilities": {
+            "properties": {
+              "source_write": {
+                "const": false
+              },
+              "proposal": {
+                "const": false
+              },
+              "knowledge_adoption": {
+                "const": false
+              },
+              "plan_revision": {
+                "const": false
+              },
+              "control_write": {
+                "type": "boolean"
+              }
+            },
+            "type": "object",
+            "additionalProperties": false
+          }
+        }
+      }
+    }
+  ]
+}
