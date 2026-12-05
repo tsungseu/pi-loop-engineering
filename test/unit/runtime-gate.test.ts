@@ -1,15 +1,16 @@
+import { ensureFixtureAuthority, reviewedFixtureH1, reviewedFixtureIntegration } from "../helpers/real-evidence.js";
+import { fixtureH0 as forgeH0 } from "../helpers/real-evidence.js";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { Digest, EnforcementClass, LoopId } from "../../src/contracts/domain.js";
-import type { EvidenceRecord, H0Harness, H1Harness } from "../../src/contracts/harness.js";
+import type { CommandEvidenceRecord, H0Harness, H1Harness } from "../../src/contracts/harness.js";
 import { openLedger } from "../../src/core/ledger.js";
 import { parseLoopId, resolveLayout } from "../../src/core/paths.js";
 import {
   evaluateGate,
-  forgeH0,
   sealH1,
   type GateDecision,
   type H1Input,
@@ -42,22 +43,22 @@ function executionInput(loopId: LoopId): H1Input {
     budgets: { attempts: 3, reviews: 2, transitions: 10 },
     stopRules: ["Stop on drift."],
     resultSchemas: ["agent-result"],
-    planReview: "PASSED",
   };
 }
 
 async function sealExecutionHarness(t: TestContext, loopId: LoopId): Promise<H1Harness> {
-  const root = await mkdtemp(join(tmpdir(), "pi-gate-h1-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-gate-h1-"));
   t.after(() => rm(root, { recursive: true, force: true }));
+  await ensureFixtureAuthority(root, loopId);
   const ledger = await openLedger(resolveLayout(root, loopId));
   for (const phase of ["ORIENTING", "CONTRACTED", "PLANNED", "HARNESSING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
   }
-  return sealH1(executionInput(loopId), ledger);
+  return reviewedFixtureH1(root, executionInput(loopId), ledger);
 }
 
 async function forgeDiscoveryHarness(t: TestContext, loopId: LoopId): Promise<H0Harness> {
-  const root = await mkdtemp(join(tmpdir(), "pi-gate-h0-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-gate-h0-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return forgeH0({
     loopId,
@@ -99,10 +100,12 @@ function neutralFacts(): HarnessFacts {
   };
 }
 
-function evidenceFor(loopId: LoopId, evidenceId: string, result: EvidenceRecord["result"]): EvidenceRecord {
+function evidenceFor(loopId: LoopId, evidenceId: string, result: CommandEvidenceRecord["result"]): CommandEvidenceRecord {
   const common = digest("a");
   return {
     schema_version: 1,
+    kind: "COMMAND",
+    scope: "SOURCE_STATIC",
     evidence_id: evidenceId,
     loop_id: loopId,
     work_item_id: "work-001",

@@ -1,3 +1,5 @@
+import type { LoopAuthorization } from "../src/contracts/activation.js";
+import type { Recap } from "../src/contracts/closeout.js";
 import {
   ENVIRONMENT_NODES,
   LOOP_PHASES,
@@ -56,7 +58,7 @@ const knowledgeStatuses = exactEnum<KnowledgeProposalStatus>()(
 );
 const manifestKinds = exactEnum<ContentManifest["kind"]>()("source", "tree", "workspace", "runtime", "artifact");
 const manifestEntryKinds = exactEnum<ManifestEntry["kind"]>()("file", "symlink", "submodule", "external");
-const evidenceResults = exactEnum<EvidenceRecord["result"]>()("PASS", "FAIL", "PRE_EXISTING", "NOT_RUN");
+const evidenceResults = exactEnum<EvidenceRecord["result"]>()("PASS", "FAIL", "PRE_EXISTING", "NOT_RUN", "OBSERVED");
 const harnessKinds = exactEnum<H0Harness["kind"] | H1Harness["kind"]>()("H0", "H1");
 const networkClasses = exactEnum<H0Harness["network_class"]>()("DISABLED", "RESTRICTED", "FULL");
 const agentResultStatuses = exactEnum<AgentResult["status"]>()("COMPLETED", "FAILED", "BLOCKED");
@@ -92,7 +94,7 @@ const loopId = "loop-001" as LoopId;
 const timestamp = "2026-08-06T00:00:00.000Z";
 
 const loop = {
-  schema_version: 2, loop_id: loopId, parent_loop_id: null, phase: "NEW", status: "ACTIVE",
+  schema_version: 2, task_kind: "IMPLEMENT", loop_id: loopId, parent_loop_id: null, phase: "NEW", status: "ACTIVE",
   markdown_language: "en-US", last_event_sequence: 0, last_event_hash: zeroDigest,
   current_harness_revision: null, current_harness_digest: null, handoff_digest: null,
 } as const satisfies LoopRecord;
@@ -109,6 +111,7 @@ const manifest = {
 } as const satisfies ContentManifest;
 
 const evidence = {
+  kind: "COMMAND", scope: "UNIT",
   schema_version: 1, evidence_id: "evidence-001", loop_id: loopId, work_item_id: "work-001",
   attempt: 1, actor_role: "worker", h1_digest: digest, wave_input_digest: digest,
   output_tree_digest: digest, argv: ["npm", "\u6d4b\u8bd5"], executable_path: "C:/\u5de5\u5177/npm.exe", executable_digest: digest,
@@ -203,7 +206,7 @@ const physicalEnvelope = { ...envelopeBase, target: "bench-a", authorization: ph
 
 const preferences = { schema_version: 1, markdown_language: "en-US" } as const satisfies Preferences;
 const projectPolicy = {
-  schema_version: 1, risk_class: "HIGH", included_paths: ["src/**"], excluded_paths: [".ai-loop/**"],
+  schema_version: 2, risk_class: "HIGH", included_paths: ["src/**"], excluded_paths: [".ai-loop/**"],
   environment_gates: [{ gate_id: "hil", node: "HIL", owner: "RELEASE_REQUIRED", depends_on: [], evidence_ids: [], requires_new_action: true }],
   allowed_tools: ["typescript"], denied_actions: ["run-real-robot"], digest,
 } as const satisfies ProjectPolicy;
@@ -214,12 +217,116 @@ const knowledgeProposal = {
   expected_benefit: "Reduce repeated review work.", safety_impact: "No safety boundary changes.",
   offline_evaluation: ["Replay prior cases."], canary: ["Use in one child Loop."], rollback: ["Supersede the proposal."],
   review_date: "2026-08-06", implementation_loop_id: null, digest,
-} as const satisfies KnowledgeProposal;
+} as const;
+
+const loopAuthorization = {
+  schema_version: 3, task_kind: "IMPLEMENT", authority_revision: 1, entry_contract_version: "0.6.0", capabilities: { control_write: true, source_write: true, proposal: false, knowledge_adoption: false, plan_revision: false }, loop_id: loopId, repository_id: "repository-001", repository_root: "/workspace",
+  task_scope_digest: digest, request_digest: digest, source: "NATURAL_LANGUAGE", source_policy_digest: null,
+  proposal_authorized: false, proposal_source: "NONE", proposal_policy_digest: null, granted_at: timestamp, digest,
+} as const satisfies LoopAuthorization;
+const recap = {
+  schema_version: 1, loop_id: loopId, source_kind: "HANDOFF", source_digest: digest, source_state: "COMPLETE",
+  task_kind: "IMPLEMENT", source_snapshot_digest: null, source_head_sha: sha, markdown_language: "en-US", completed_work_items: ["work-001"], verification: [],
+  evidence_scope: "HISTORICAL_SOURCE", remaining: [], resume_entry: "Use a Child Loop for changes.", lessons: [],
+  proposal_outcome: "NOT_AUTHORIZED", proposal_ids: [], proposal_error: null,
+  proposal_authority: { authorized: false, basis: "NONE", request_digest: digest, authorization_digest: digest, policy_digest: null },
+  created_at: timestamp, digest,
+} as const satisfies Recap;
+const knowledgeV2 = { ...knowledgeProposal, schema_version: 2, content: { lesson: "Check raw output integrity before reuse.",
+  context: "Historical evidence may outlive source files.", applicability: ["Evidence reuse"],
+  counterexamples: ["A new source revision needs new verification."], suggested_change: "Verify recorded hashes before citing output.",
+  evidence_refs: [{ loop_id: loopId, kind: "HANDOFF", id: loopId, digest }] }, deduplication_key: digest } as const satisfies KnowledgeProposal;
+const projectPolicyV2 = { ...projectPolicy, schema_version: 2 } as const satisfies ProjectPolicy;
+
+const knowledgeCandidate = {
+  schema_version: 1, repository_id: digest, authority_loop_id: loopId, authorization_digest: digest, policy_digest: null,
+  proposal_id: "proposal-001", proposal_content_digest: digest, source_handoffs: [{ loop_id: loopId, digest }],
+  author_actors: ["worker"], author_session_ids: ["author-session"], risk_class: "LOW", category: "FACT", topic_key: "evidence-reuse",
+  scope: { path_prefixes: ["src"], task_tags: ["test"], environment_tags: [] }, dependencies: [{ path: "src/input.ts", digest }], operation: "ADOPT", target_entry_ids: [],
+  knowledge_version: digest, review_round: 1, content: knowledgeV2.content, digest,
+} as const;
+const knowledgeReview = {
+  schema_version: 1, candidate_digest: digest, knowledge_version: digest, role: "EVIDENCE_DOMAIN", reviewer_actor: "reviewer-a", review_session_id: "review-session-a", verdict: "PASS", rationale: "Evidence supports the scoped conclusion.",
+  attestations: { privacy_verified: true, risk_assessed: true, evidence_verified: true, scope_appropriate: true, advisory_only: true, no_authority_expansion: true, counterexamples_considered: true }, findings: [],
+  receipt: { path: "receipt.json", digest, session_id: "review-session-a" }, digest,
+} as const;
+const knowledgeEntry = { schema_version: 1, repository_id: digest, entry_id: "knowledge-001", candidate_digest: digest, review_digests: [digest, "b".repeat(64)], state: "ACCEPTED", supersedes: [], digest } as const;
+const knowledgeManifest = { schema_version: 1, repository_id: digest, revision: 1, entries: [{ entry_id: knowledgeEntry.entry_id, digest, state: "ACCEPTED", candidate_digest: digest }], digest } as const;
+const planRevision = { schema_version: 1, loop_id: loopId, candidate_digest: digest, review_round_digest: digest, authorization_digest: digest, task_scope_digest: digest, old_h1_digest: digest, old_wave_input_digest: digest, plan_digest: digest } as const;
+
+const sourceSnapshot = {
+  schema_version: 1, loop_id: loopId, task_kind: "REVIEW", kind: "TEXT", authorization_digest: digest,
+  task_scope_digest: digest, scope: ["plan.txt"], exclusions: [".ai-loop"], source_head_sha: null,
+  entries: [{path: "plan.txt", digest, bytes: 4, text: "plan"}], scope_digest: digest, content_digest: digest, digest,
+} as const satisfies import("../src/contracts/analysis.js").SourceSnapshot;
+const analysisDeliverable = {
+  schema_version: 1, loop_id: loopId, task_kind: "REVIEW", snapshot_digest: digest, authorization_digest: digest,
+  task_scope_digest: digest, acceptance: ["Identify limitations."], author_actor: "author", text: "A bounded report.",
+  content_digest: digest, findings: [], project_fixed: false, digest,
+} as const satisfies import("../src/contracts/analysis.js").AnalysisDeliverable;
+const analysisHandoff = {
+  schema_version: 2, task_kind: "REVIEW", loop_id: loopId, markdown_language: "en-US", snapshot_digest: digest,
+  authorization_digest: digest, task_scope_digest: digest, deliverable_digest: digest, acceptance: ["Identify limitations."],
+  review_round_digest: digest, review_verdict: "PASS", project_fixed: false, findings: [], residual_risks: [], finalize_event_sequence: 10, digest,
+} as const satisfies import("../src/contracts/analysis.js").AnalysisHandoff;
+const analysisOutput = { summary: "Source facts collected.", findings: [], verdict: "FINDINGS" } as const;
+const sourceCoverage = { packet_digest: digest, inspected_ref_ids: [digest], missing_ref_ids: [], conclusion: "COMPLETE", counterexample_search: "Inspected the full bounded input including the opposite claim." } as const;
+const analysisFindOutput = { ...analysisOutput, scope_coverage: sourceCoverage } as const;
+const analysisVerifyOutput = { summary: "All candidates adjudicated in scope.", findings: [], verdict: "ADJUDICATED", checks: [], scope_coverage: sourceCoverage } as const;
+const validationEnvironment = { schema_version: 1, profile: "ros2-native", ros_distro: "humble", compiler: "/usr/bin/c++",
+  requirements: { cmake_packages: [], pkg_config_packages: [], python_modules: [] }, runtime_probe: "build-only" } as const satisfies import("../src/contracts/validation-environment.js").Ros2NativeEnvironmentRequest;
+const validationReadiness = { schema_version: 1, profile: "ros2-native", request: validationEnvironment, request_digest: digest, profile_digest: digest,
+  environment_digest: digest, closure_manifest_digest: digest, status: "NOT_READY", probes: [], failure_stage: "DEPENDENCY_RESOLUTION",
+  diagnostics: ["A required dependency is unavailable."], digest } as const satisfies import("../src/contracts/validation-environment.js").ValidationReadinessReceipt;
+const analysisValidation = { schema_version: 1, loop_id: loopId, snapshot_digest: digest, authorization_digest: digest, task_scope_digest: digest,
+  plan_digest: digest, plan: { schema_version: 1, environment: validationEnvironment, recipe: { argv: ["/usr/bin/cmake", "-S", "/source", "-B", "/scratch/build"], cwd: "/source", timeout_ms: 60000 },
+  required_evidence: [{ evidence_id: "native-build", outcome: "EXECUTED" }] }, resolved: null, readiness: validationReadiness, digest } as const satisfies import("../src/contracts/analysis-validation.js").AnalysisValidationBinding;
+// Synthetic schema fixtures only; these are never execution/readiness evidence.
+const passingValidationProbe = { argv: ["/usr/bin/bash", "--version"], exit_code: 0, exit_signal: null, termination_path: "NATURAL_EXIT", stdout: "Fixture probe output.", stderr: "" } as const;
+const validationReady = { ...validationReadiness, status: "READY", failure_stage: null, diagnostics: [],
+  probes: (["TOOLS", "DEPENDENCIES", "CMAKE_BUILD"] as const).map(stage => ({ ...passingValidationProbe, stage })) } as const satisfies import("../src/contracts/validation-environment.js").ValidationReadinessReceipt;
+const validationLoopbackEnvironment = { ...validationEnvironment, runtime_probe: "ros2-loopback" } as const;
+const validationLoopbackReady = { ...validationReady, request: validationLoopbackEnvironment,
+  probes: [...validationReady.probes, { ...passingValidationProbe, stage: "ROS_RUNTIME" }] } as const satisfies import("../src/contracts/validation-environment.js").ValidationReadinessReceipt;
+const validationResolved = { request: validationEnvironment, request_digest: digest, profile_digest: digest, environment_digest: digest,
+  closure_manifest_digest: digest, root: "/private/fixture/environment", entries: [], metadata: {}, environment: {} } as const satisfies import("../src/contracts/validation-environment.js").ResolvedValidationEnvironment;
+const analysisValidationReady = { ...analysisValidation, resolved: validationResolved, readiness: validationReady } as const satisfies import("../src/contracts/analysis-validation.js").AnalysisValidationBinding;
+const analysisValidationLoopbackReady = { ...analysisValidationReady, plan: { ...analysisValidationReady.plan, environment: validationLoopbackEnvironment },
+  resolved: { ...validationResolved, request: validationLoopbackEnvironment }, readiness: validationLoopbackReady } as const satisfies import("../src/contracts/analysis-validation.js").AnalysisValidationBinding;
+const { h1_digest: _nativeH1, wave_input_digest: _nativeWave, ...nativeEvidenceBase } = evidence;
+const nativeBuildEvidence = { ...nativeEvidenceBase, executable_path: "/private/fixture/environment/usr/bin/bash", argv: ["/usr/bin/bash", "-c", "true"],
+  version_argv: ["/usr/bin/bash", "--version"], cwd: "/source", authorization_digest: digest, task_scope_digest: digest, snapshot_digest: digest,
+  isolation: "LINUX_BWRAP_READ_ONLY", version_probe: passingValidationProbe, validation_environment: validationReady } as const;
+const nativeLoopbackEvidence = { ...nativeBuildEvidence, validation_environment: validationLoopbackReady } as const;
+const analysisWorkflow = {
+  schema_version: 1, loop_id: loopId, revision: 1, subject_digest: digest, authorization_digest: digest, schema_digest: digest,
+  items: [{id: "item-1", objective: "Inspect source.", required: true, max_attempts: 2, difficulty: "ordinary", cross_module: false, risk: "LOW"}], attempts: [], aggregate: null,
+};
+const observation = {
+  schema_version: 1, kind: "OBSERVATION", scope: "SOURCE_STATIC", evidence_id: "observation-1", loop_id: loopId,
+  work_item_id: "item-1", attempt: 1, actor_role: "explorer", authorization_digest: digest, task_scope_digest: digest,
+  snapshot_digest: digest, output_tree_digest: digest, observed_at: timestamp,
+  observation: {method: "SOURCE_SNAPSHOT", summary: "Recorded source bytes.", source_paths: ["plan.txt"]}, artifact_manifest_digest: digest, result: "OBSERVED",
+} as const satisfies EvidenceRecord;
+
+const initialization = {
+  schema_version: 1, loop_id: loopId, repository_id: "repository-001", repository_root: "/workspace", parent_loop_id: null,
+  markdown_language: "en-US", task_kind: "IMPLEMENT", task: "Implement scoped task", task_scope_digest: digest,
+  original_request: {prompt: "$loop-engineering implement scoped task"}, request_digest: digest, digest,
+} as const satisfies import("../src/contracts/initialization.js").InitializationGenesis;
 
 export const typedSchemaFixtures = {
-  loop: [loop], event: [event], manifest: [manifest], evidence: [evidence], harness: [h0, h1],
+  loop: [loop], event: [event], manifest: [manifest], evidence: [evidence, observation], harness: [h0, h1],
   "wave-input": [waveInput], "agent-request": [agentRequest], "agent-result": [agentResult],
-  "agent-bundle": [agentBundle], checkpoint: [checkpoint], handoff: [handoff], release: [release],
+  "agent-bundle": [agentBundle], checkpoint: [checkpoint], handoff: [handoff, analysisHandoff], release: [release],
   "release-harness": [releaseHarness], "action-envelope": [commitEnvelope, externalEnvelope, physicalEnvelope],
-  preferences: [preferences], "project-policy": [projectPolicy], "knowledge-proposal": [knowledgeProposal],
+  preferences: [preferences], "project-policy": [projectPolicyV2], "knowledge-proposal": [knowledgeV2],
+  initialization: [initialization], "source-snapshot": [sourceSnapshot], "analysis-deliverable": [analysisDeliverable], "analysis-output": [analysisOutput],
+  "analysis-find-output": [analysisFindOutput], "analysis-verify-output": [analysisVerifyOutput], "analysis-workflow": [analysisWorkflow],
+  "analysis-validation": [analysisValidation, analysisValidationReady, analysisValidationLoopbackReady], "validation-environment": [validationEnvironment, validationLoopbackEnvironment],
+  "loop-authorization": [loopAuthorization], recap: [recap], "plan-revision": [planRevision],
+  "project-knowledge-candidate": [knowledgeCandidate], "project-knowledge-review": [knowledgeReview], "project-knowledge-entry": [knowledgeEntry], "project-knowledge-manifest": [knowledgeManifest],
 } as const;
+
+/** Optional-field branches are validated without declaring optional fields required. */
+export const typedOptionalFieldFixtures = { evidence: [nativeBuildEvidence, nativeLoopbackEvidence] } as const satisfies { evidence: readonly EvidenceRecord[] };

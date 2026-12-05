@@ -12,6 +12,12 @@ export type ReleaseAction =
   | "deploy-robot"
   | "run-real-robot";
 
+export interface CheckpointAnalysisContext {
+  snapshot_digest: Digest | null;
+  workflow_digest: Digest | null;
+  deliverable_digest: Digest | null;
+}
+
 export interface Checkpoint {
   schema_version: 1;
   loop_id: LoopId;
@@ -23,6 +29,7 @@ export interface Checkpoint {
   evidence_ids: readonly string[];
   blocker: string | null;
   resume_entry: string;
+  analysis_context?: CheckpointAnalysisContext | null;
   digest: Digest;
 }
 
@@ -33,7 +40,8 @@ export interface RollbackPlan {
   estimated_recovery_minutes: number;
 }
 
-export interface FinalHandoff {
+export interface ImplementationHandoff {
+  task_kind?: "IMPLEMENT";
   schema_version: 1;
   loop_id: LoopId;
   markdown_language: MarkdownLanguage;
@@ -139,13 +147,15 @@ export interface Preferences {
 }
 
 export interface ProjectPolicy {
-  schema_version: 1;
+  schema_version: 2;
   risk_class: "LOW" | "MEDIUM" | "HIGH";
   included_paths: readonly string[];
   excluded_paths: readonly string[];
   environment_gates: readonly GateRequirement[];
   allowed_tools: readonly string[];
   denied_actions: readonly ReleaseAction[];
+  activation?: { allow_implicit_persistence: boolean };
+  closeout?: { propose_knowledge: boolean };
   digest: Digest;
 }
 
@@ -159,7 +169,7 @@ export type KnowledgeProposalStatus =
   | "APPLIED";
 
 export interface KnowledgeProposal {
-  schema_version: 1;
+  schema_version: 2;
   proposal_id: string;
   proposal_type: "PROJECT_KNOWLEDGE" | "PROJECT_POLICY" | "WORKFLOW_SKILL_HARNESS";
   status: KnowledgeProposalStatus;
@@ -178,5 +188,19 @@ export interface KnowledgeProposal {
   rollback: readonly string[];
   review_date: string;
   implementation_loop_id: LoopId | null;
+  content: KnowledgeContent;
+  deduplication_key: Digest;
   digest: Digest;
 }
+
+export interface KnowledgeContent {
+  lesson: string;
+  counterexamples: readonly string[];
+  context: string;
+  applicability: readonly string[];
+  suggested_change: string;
+  evidence_refs: readonly { loop_id: LoopId; kind: "HANDOFF" | "EVIDENCE"; id: string; digest: Digest }[];
+}
+
+export type { AnalysisHandoff } from "./analysis.js";
+export type FinalHandoff = ImplementationHandoff | import("./analysis.js").AnalysisHandoff;

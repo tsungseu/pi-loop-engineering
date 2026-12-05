@@ -10,6 +10,7 @@ import { assertWorkflowParity, validateSchema } from "../../src/core/schema.js";
 
 const validLoop = {
   schema_version: 2,
+  task_kind: "IMPLEMENT",
   loop_id: "loop-001",
   parent_loop_id: null,
   phase: "NEW",
@@ -39,8 +40,19 @@ test("Loop schema accepts the complete v2 machine record", () => {
   assert.equal(validateSchema("loop", validLoop), validLoop);
 });
 
+test("checkpoint generated validator covers every phase and status and rejects unknown enums", () => {
+  const checkpoint = { schema_version: 1, loop_id: "checkpoint-parity", sequence: 1, source_head_sha: "UNAVAILABLE",
+    completed_work_item_ids: [], evidence_ids: [], blocker: "等待验证", resume_entry: "恢复分析", digest: "a".repeat(64) };
+  for (const phase of LOOP_PHASES) for (const status of LOOP_STATUSES) {
+    assert.doesNotThrow(() => validateSchema("checkpoint", { ...checkpoint, phase, status }));
+  }
+  for (const record of [{ ...checkpoint, phase: "UNKNOWN", status: "BLOCKED" }, { ...checkpoint, phase: "ANALYZING", status: "阻塞" }]) {
+    assert.throws(() => validateSchema("checkpoint", record), /SCHEMA_INVALID/u);
+  }
+});
+
 test("built runtime resolves workflow independently of the process working directory", () => {
-  const isolatedCwd = mkdtempSync(join(tmpdir(), "pi-schema-runtime-"));
+  const isolatedCwd = mkdtempSync(join(tmpdir(), "pai-schema-runtime-"));
   const runtimeUrl = new URL("../../../dist/core/schema.js", import.meta.url).href;
   try {
     const result = spawnSync(

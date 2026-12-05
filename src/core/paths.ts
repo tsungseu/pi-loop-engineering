@@ -125,6 +125,20 @@ export async function assertContained(root: string, candidate: string): Promise<
   return canonicalCandidate;
 }
 
+/** Dedicated artifact stores may not alias Loop/evidence paths, even inside the workspace. */
+export async function assertDedicatedPath(workspace: string, candidate: string): Promise<void> {
+  await assertContained(workspace, candidate);
+  const rel = relative(resolve(workspace), resolve(candidate));
+  if (rel.startsWith("..") || isAbsolute(rel)) throw new LoopError("SCHEMA_INVALID", "Artifact path is outside the workspace.");
+  let current = resolve(workspace);
+  for (const component of rel.split(/[\\/]/u)) {
+    current = join(current, component);
+    try {
+      if ((await lstat(current)).isSymbolicLink()) throw new LoopError("SCHEMA_INVALID", "Dedicated artifact paths cannot contain symbolic links.");
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+}
+
 type GitProbeResult =
   | { kind: "FOUND"; path: string }
   | { kind: "NOT_REPOSITORY" }
@@ -241,7 +255,7 @@ export async function resolveCoordinationRoot(workspace: string): Promise<string
   }
   try {
     const canonicalCommonDirectory = await realpath(resolve(canonicalWorkspace, probe.path));
-    return join(canonicalCommonDirectory, "pi-loop-engineering", "coordination");
+    return join(canonicalCommonDirectory, "pai-loop-engineering", "coordination");
   } catch (error) {
     throw gitResolutionError(canonicalWorkspace, {
       common_directory: probe.path,

@@ -1,3 +1,8 @@
+import { ensureFixtureAuthority } from "../helpers/real-evidence.js";
+import { acceptFixtureAgentResult as acceptAgentResult, completeFixtureWorker } from "../helpers/dispatch-process.js";
+import { reduceLoopAuthority } from "../../src/core/activation.js";
+import { sealWaveInput } from "../../src/core/manifests.js";
+import { reviewedFixtureH1, reviewedFixtureIntegration } from "../helpers/real-evidence.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -10,7 +15,6 @@ import { LoopError, sha256Hex, type Digest, type LoopId } from "../../src/contra
 import type { H1Harness } from "../../src/contracts/harness.js";
 import { atomicWriteJson, canonicalJsonBytes } from "../../src/core/atomic-json.js";
 import {
-  acceptAgentResult,
   admitIntegration,
   canShareWave,
   reconcileDispatch,
@@ -48,7 +52,7 @@ test("parallel admission applies the symmetric read-write rule", () => {
 });
 
 async function seedWorkspace(t: TestContext): Promise<{ root: string; loopId: LoopId; h1: H1Harness; wave: WaveInput }> {
-  const root = await mkdtemp(join(tmpdir(), "pi-dispatch-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-dispatch-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   await execFileAsync("git", ["init", root], { env: gitEnv() });
   await mkdir(join(root, "src"), { recursive: true });
@@ -57,13 +61,14 @@ async function seedWorkspace(t: TestContext): Promise<{ root: string; loopId: Lo
   await writeFile(join(root, "src", "c.ts"), "export const c = 1;\n", "utf8");
   await execFileAsync("git", ["-C", root, "add", "."], { env: gitEnv() });
   await execFileAsync("git", [
-    "-C", root, "-c", "user.name=PI Tests", "-c", "user.email=pi@example.invalid",
+    "-C", root, "-c", "user.name=PAI Tests", "-c", "user.email=pai@example.invalid",
     "commit", "-m", "seed",
   ], { env: gitEnv() });
   const { stdout } = await execFileAsync("git", ["-C", root, "rev-parse", "HEAD"], { env: gitEnv() });
   const baseSha = stdout.trim();
   const loopId = parseLoopId("loop-dispatch-001");
   const layout = resolveLayout(root, loopId);
+  await ensureFixtureAuthority(layout.workspaceRoot, layout.loopId);
   const ledger = await openLedger(layout);
   for (const phase of ["ORIENTING", "CONTRACTED", "PLANNED", "HARNESSING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
@@ -85,6 +90,7 @@ async function seedWorkspace(t: TestContext): Promise<{ root: string; loopId: Lo
     digest: sha256Hex(canonicalJsonBytes(waveContent)),
   };
   await atomicWriteJson(join(layout.harnessRoot, "wave-inputs", "wave-001.json"), wave);
+  await ledger.transact("WAVE_INPUT", await ledger.cursor(), async () => wave);
   const h1Input: H1Input = {
     loopId,
     objective: "Implement bounded parallel work.",
@@ -131,9 +137,8 @@ async function seedWorkspace(t: TestContext): Promise<{ root: string; loopId: Lo
     budgets: { attempts: 2, reviews: 2, transitions: 20 },
     stopRules: ["Stop on drift."],
     resultSchemas: ["agent-result"],
-    planReview: "PASSED",
   };
-  const h1 = await sealH1(h1Input, ledger);
+  const h1 = await reviewedFixtureH1(root, h1Input, ledger);
   await ledger.transition("IMPLEMENTING", "ACTIVE", await ledger.cursor());
   await atomicWriteJson(join(layout.harnessRoot, `h1-execution-r${String(h1.revision).padStart(3, "0")}.json`), h1);
   return { root, loopId, h1, wave };
@@ -193,6 +198,7 @@ async function seedLoopInRoot(
   loopId: LoopId,
 ): Promise<{ h1: H1Harness; wave: WaveInput }> {
   const layout = resolveLayout(root, loopId);
+  await ensureFixtureAuthority(layout.workspaceRoot, layout.loopId);
   const ledger = await openLedger(layout);
   for (const phase of ["ORIENTING", "CONTRACTED", "PLANNED", "HARNESSING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
@@ -215,6 +221,7 @@ async function seedLoopInRoot(
     digest: sha256Hex(canonicalJsonBytes(waveContent)),
   };
   await atomicWriteJson(join(layout.harnessRoot, "wave-inputs", `${wave.wave_id}.json`), wave);
+  await ledger.transact("WAVE_INPUT", await ledger.cursor(), async () => wave);
   const h1Input: H1Input = {
     loopId,
     objective: "Implement bounded parallel work.",
@@ -251,16 +258,15 @@ async function seedLoopInRoot(
     budgets: { attempts: 2, reviews: 2, transitions: 20 },
     stopRules: ["Stop on drift."],
     resultSchemas: ["agent-result"],
-    planReview: "PASSED",
   };
-  const h1 = await sealH1(h1Input, ledger);
+  const h1 = await reviewedFixtureH1(root, h1Input, ledger);
   await ledger.transition("IMPLEMENTING", "ACTIVE", await ledger.cursor());
   await atomicWriteJson(join(layout.harnessRoot, `h1-execution-r${String(h1.revision).padStart(3, "0")}.json`), h1);
   return { h1, wave };
 }
 
 test("cross-Loop path leases stay ACTIVE until accept or reconcile", async (t) => {
-  const base = await mkdtemp(join(tmpdir(), "pi-dispatch-lease-"));
+  const base = await mkdtemp(join(tmpdir(), "pai-dispatch-lease-"));
   t.after(() => rm(base, { recursive: true, force: true }));
   const repository = join(base, "repository");
   const worktreeA = join(base, "worktree-a");
@@ -270,7 +276,7 @@ test("cross-Loop path leases stay ACTIVE until accept or reconcile", async (t) =
   await writeFile(join(repository, "src", "a.ts"), "export const a = 1;\n", "utf8");
   await execFileAsync("git", ["-C", repository, "add", "."], { env: gitEnv() });
   await execFileAsync("git", [
-    "-C", repository, "-c", "user.name=PI Tests", "-c", "user.email=pi@example.invalid",
+    "-C", repository, "-c", "user.name=PAI Tests", "-c", "user.email=pai@example.invalid",
     "commit", "-m", "seed",
   ], { env: gitEnv() });
   await execFileAsync("git", ["-C", repository, "worktree", "add", "-b", "wt-a", worktreeA], { env: gitEnv() });
@@ -328,6 +334,7 @@ test("cross-Loop path leases stay ACTIVE until accept or reconcile", async (t) =
     })),
     /DISPATCH_REJECTED/,
   );
+  await completeFixtureWorker(worktreeB, second);
   await reconcileDispatch(worktreeB, loopB);
   const afterReconcile = await reserveDispatch(reservation(worktreeA, loopA, seededA.h1, seededA.wave, {
     workItemId: "work-a-2",
@@ -474,36 +481,16 @@ test("Dispatch rejects actor denial, recursive delegation, and exhausted budgets
   );
 });
 
-test("session-only mode admits parallel readers and rejects every parallel writer", async (t) => {
+test("persistent broker rejects session-only calls before writes", async (t) => {
   const { root, loopId, h1, wave } = await seedWorkspace(t);
-  await reserveDispatch(reservation(root, loopId, h1, wave, {
-    mode: "session-only",
-    workItemId: "read-a",
-    actorRole: "reviewer",
-    writeSet: [],
-    readSet: ["src/a.ts"],
-  }));
-  await reserveDispatch(reservation(root, loopId, h1, wave, {
-    mode: "session-only",
-    workItemId: "read-b",
-    actorRole: "reviewer",
-    writeSet: [],
-    readSet: ["src/b.ts"],
-  }));
-  await assert.rejects(
-    reserveDispatch(reservation(root, loopId, h1, wave, {
-      mode: "session-only",
-      workItemId: "write-a",
-      writeSet: ["src/a.ts"],
-      readSet: ["src/a.ts"],
-    })),
-    /DISPATCH_REJECTED/,
-  );
+  const before = await readFile(resolveLayout(root, loopId).eventsJsonl);
+  for (const writeSet of [[], ["src/a.ts"]]) await assert.rejects(reserveDispatch(reservation(root, loopId, h1, wave, { mode: "session-only", writeSet })), /DISPATCH_REJECTED/u);
+  assert.deepEqual(await readFile(resolveLayout(root, loopId).eventsJsonl), before);
 });
 
 test("external writes require HOST_ENFORCED containment and an external-root lease", async (t) => {
   const { root, loopId, h1, wave } = await seedWorkspace(t);
-  const external = await mkdtemp(join(tmpdir(), "pi-dispatch-ext-"));
+  const external = await mkdtemp(join(tmpdir(), "pai-dispatch-ext-"));
   t.after(() => rm(external, { recursive: true, force: true }));
   await assert.rejects(
     reserveDispatch(reservation(root, loopId, h1, wave, {
@@ -524,7 +511,7 @@ test("external writes require HOST_ENFORCED containment and an external-root lea
 
 test("Dispatch rejects undeclared writes under a permitted external root", async (t) => {
   const { root, loopId, h1, wave } = await seedWorkspace(t);
-  const external = await mkdtemp(join(tmpdir(), "pi-dispatch-ext-write-"));
+  const external = await mkdtemp(join(tmpdir(), "pai-dispatch-ext-write-"));
   t.after(() => rm(external, { recursive: true, force: true }));
   const request = await reserveDispatch(reservation(root, loopId, h1, wave, {
     workItemId: "ext-undeclared",
@@ -547,10 +534,10 @@ test("Dispatch rejects undeclared writes under a permitted external root", async
 
 test("Dispatch external-root baselines survive a symlink path alias", async (t) => {
   const { root, loopId, h1, wave } = await seedWorkspace(t);
-  const external = await mkdtemp(join(tmpdir(), "pi-dispatch-ext-real-"));
+  const external = await mkdtemp(join(tmpdir(), "pai-dispatch-ext-real-"));
   t.after(() => rm(external, { recursive: true, force: true }));
   await writeFile(join(external, "seed.txt"), "baseline\n", "utf8");
-  const aliasParent = await mkdtemp(join(tmpdir(), "pi-dispatch-ext-alias-"));
+  const aliasParent = await mkdtemp(join(tmpdir(), "pai-dispatch-ext-alias-"));
   t.after(() => rm(aliasParent, { recursive: true, force: true }));
   const alias = join(aliasParent, "link");
   try {
@@ -591,7 +578,7 @@ test("Integration rejects WaveInput drift outside broker-tracked writes as stale
   });
   // Mutate a path outside the sealed write set / integrated writes so WaveInput freshness fails.
   await writeFile(join(root, "src", "c.ts"), "export const c = 99;\n", "utf8");
-  const decision = await admitIntegration({
+  const decision = await reviewedFixtureIntegration({
     workspace: root,
     loopId,
     bundleDigest: accepted.bundle.digest,
@@ -614,14 +601,14 @@ test("Integration applies the sealed bundle exactly once into the live tree", as
     result: resultFor(request, { actual_write_set: ["src/a.ts"] }),
   });
   await writeFile(join(root, "src", "a.ts"), "export const a = 0;\n", "utf8");
-  const first = await admitIntegration({
+  const first = await reviewedFixtureIntegration({
     workspace: root,
     loopId,
     bundleDigest: accepted.bundle.digest,
   });
   assert.equal(first.admitted, true);
   assert.equal(await readFile(join(root, "src", "a.ts"), "utf8"), "export const a = 42;\n");
-  const second = await admitIntegration({
+  const second = await reviewedFixtureIntegration({
     workspace: root,
     loopId,
     bundleDigest: accepted.bundle.digest,
@@ -655,13 +642,13 @@ test("stale Agent results are ineligible after a conflicting integration", async
     result: resultFor(second, { actual_write_set: ["src/b.ts"], actual_read_set: ["src/shared.ts"] }),
     observedWriteSet: ["src/b.ts"],
   });
-  const integrated = await admitIntegration({
+  const integrated = await reviewedFixtureIntegration({
     workspace: root,
     loopId,
     bundleDigest: acceptedA.bundle.digest,
   });
   assert.equal(integrated.admitted, true);
-  const stale = await admitIntegration({
+  const stale = await reviewedFixtureIntegration({
     workspace: root,
     loopId,
     bundleDigest: acceptedB.bundle.digest,
@@ -676,6 +663,7 @@ test("Dispatch recovery completes Intent/Commit boundaries without duplicate dis
     workItemId: "work-recover",
     writeSet: ["src/c.ts"],
   }));
+  await completeFixtureWorker(root, request);
   const recovery = await reconcileDispatch(root, loopId);
   assert.ok(recovery.openRequestIds.includes(request.request_id));
   const again = await reserveDispatch(reservation(root, loopId, h1, wave, {
@@ -684,4 +672,47 @@ test("Dispatch recovery completes Intent/Commit boundaries without duplicate dis
   }));
   assert.equal(again.attempt, request.attempt + 1);
   assert.notEqual(again.request_id, request.request_id);
+});
+
+test("revocation after integration precheck prevents the actual sealed patch apply", async t => {
+  const { root, loopId, h1, wave } = await seedWorkspace(t);
+  const request = await reserveDispatch(reservation(root, loopId, h1, wave, { workItemId: "revoke-patch", writeSet: ["src/a.ts"], readSet: ["src/a.ts"] }));
+  await writeFile(join(root, "src/a.ts"), "export const a = 42;\n");
+  const accepted = await acceptAgentResult({ workspace: root, result: resultFor(request, { actual_write_set: ["src/a.ts"] }) });
+  await writeFile(join(root, "src/a.ts"), "export const a = 1;\n");
+  let announce!: () => void; let release!: () => void;
+  const entered = new Promise<void>(resolve => { announce = resolve; });
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  const operation = reviewedFixtureIntegration({ workspace: root, loopId, bundleDigest: accepted.bundle.digest, fault: async point => { if (point === "before-authority-commit") { announce(); await pause; } } });
+  const denied = assert.rejects(operation, /authority|Authority|IMPLEMENT/);
+  await entered; await reduceLoopAuthority(root, loopId, { source_write: false }); release(); await denied;
+  assert.equal(await readFile(join(root, "src/a.ts"), "utf8"), "export const a = 1;\n");
+  await assert.rejects(readFile(join(resolveLayout(root, loopId).harnessRoot, "attempts", "revoke-patch", "1", "applied.json")), { code: "ENOENT" });
+});
+
+test("new committed WaveInput permits a later reviewed batch on the same source path", async t => {
+  const { root, loopId, h1, wave } = await seedWorkspace(t);
+  const run = async (item: string, harness: H1Harness, input: WaveInput, value: number) => {
+    const request = await reserveDispatch(reservation(root, loopId, harness, input, { workItemId: item, writeSet: ["src/a.ts"], readSet: ["src/a.ts"] }));
+    await writeFile(join(root, "src/a.ts"), `export const a = ${value};\n`);
+    const accepted = await acceptAgentResult({ workspace: root, result: resultFor(request, { actual_write_set: ["src/a.ts"] }) });
+    assert.equal((await reviewedFixtureIntegration({ workspace: root, loopId, bundleDigest: accepted.bundle.digest })).admitted, true);
+  };
+  await run("wave-one", h1, wave, 2);
+  await execFileAsync("git", ["-C", root, "add", "src/a.ts"], { env: gitEnv() });
+  await execFileAsync("git", ["-C", root, "-c", "user.name=PAI Tests", "-c", "user.email=pai@example.invalid", "commit", "-m", "first reviewed batch"], { env: gitEnv() });
+  const head = (await execFileAsync("git", ["-C", root, "rev-parse", "HEAD"], { env: gitEnv() })).stdout.trim();
+  await assert.rejects(sealWaveInput({ root, loopId, waveId: "stale", repositoryId: "repository-001", baseSha: wave.base_sha, h1PolicyDigest: h1.project_policy_digest }), /current committed HEAD/);
+  const next = await sealWaveInput({ root, loopId, waveId: "wave-two", repositoryId: "repository-001", baseSha: head, h1PolicyDigest: h1.project_policy_digest });
+  const ledger = await openLedger(resolveLayout(root, loopId));
+  for (const phase of ["VERIFYING", "REMEDIATING", "HARNESSING"] as const) await ledger.transition(phase, "ACTIVE", await ledger.cursor());
+  await ledger.transact("WAVE_INPUT", await ledger.cursor(), async () => next);
+  const current = await reviewedFixtureH1(root, { loopId, objective: h1.objective, acceptance: h1.acceptance, outOfScope: h1.out_of_scope, readablePaths: h1.readable_paths, writablePaths: h1.writable_paths,
+    waveInputDigest: next.digest, projectPolicyDigest: h1.project_policy_digest, planDigest: h1.plan_digest, environmentGates: h1.environment_gates, actors: h1.actors, capabilities: h1.capabilities, budgets: h1.budgets, stopRules: h1.stop_rules, resultSchemas: h1.result_schemas }, ledger);
+  await ledger.transition("IMPLEMENTING", "ACTIVE", await ledger.cursor());
+  // Remove all optional legacy projections: dispatch must use committed ledger truth.
+  await rm(join(resolveLayout(root, loopId).harnessRoot, "wave-inputs"), { recursive: true, force: true });
+  await rm(join(resolveLayout(root, loopId).harnessRoot, "h1-execution-r001.json"), { force: true });
+  await run("wave-two", current, next, 3);
+  assert.equal(await readFile(join(root, "src/a.ts"), "utf8"), "export const a = 3;\n");
 });

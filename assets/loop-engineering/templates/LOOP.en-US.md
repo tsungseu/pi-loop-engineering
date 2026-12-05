@@ -1,4 +1,4 @@
-# PI Loop Engineering — {{loop_id}}
+# Loop Engineering — {{loop_id}}
 
 - Phase: `{{phase}}`
 - Status: `{{status}}`

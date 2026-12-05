@@ -1,16 +1,26 @@
+import { assertControlPath, withAuthorityCommit, withProjectAuthorityFence } from "./authority-fence.js";
+import { assertSettledDispatch } from "./dispatch.js";
+import { withPlanRevisionControl, assertPlanRevisionAllowsDispatch } from "./plan-revision.js";
+import { readProjectPolicy } from "./project-policy.js";
+import { assertJointReviewPassed, reviewSubjectDigest } from "./review-rounds.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { LoopError, sha256Hex, } from "../contracts/domain.js";
-import { atomicWriteJson, canonicalJsonBytes } from "./atomic-json.js";
-import { assertFinalizeGates, evaluateGate, forgeH0, summarizeEnvironmentGates, } from "./harness.js";
-import { GENESIS_DIGEST, openLedger } from "./ledger.js";
-import { CONTROL_EXCLUSIONS, buildRuntimeManifest, buildSourceManifest, buildTreeManifest, buildWorkspaceManifest, } from "./manifests.js";
+import { atomicWriteFile, atomicWriteJson, canonicalJsonBytes } from "./atomic-json.js";
+import { assertFinalizeGates, evaluateGate, summarizeEnvironmentGates, } from "./harness.js";
+import { checkpointFacts, nextCommittedCheckpointSequence, openLedger, readCommittedLedger } from "./ledger.js";
+import { verifyRegisteredEvidence } from "./evidence.js";
+import { CONTROL_EXCLUSIONS, buildRuntimeManifest, buildSourceManifest, buildTreeManifest, buildEvidenceWorkspaceManifest, } from "./manifests.js";
 import { parseLoopId, resolveLayout } from "./paths.js";
 import { listFindings, readPersistedVerdict, } from "./review.js";
+import { renderLoopMarkdown } from "./markdown.js";
 import { validateSchema } from "./schema.js";
-function gitRevParseHead(workspace) {
+import { readProjectPolicyDigest, assertCurrentProjectPolicy } from "./project-policy.js";
+import { resolveActivation } from "./activation.js";
+import { initializeLoop } from "./initialization.js";
+export function gitRevParseHead(workspace) {
     return new Promise((resolvePromise, rejectPromise) => {
         const child = spawn("git", ["-C", workspace, "rev-parse", "HEAD"], {
             stdio: ["ignore", "pipe", "pipe"],
@@ -57,20 +67,6 @@ export async function digestEvidenceIndex(evidenceRoot) {
     await walk(evidenceRoot, "");
     return sha256Hex(canonicalJsonBytes({ schema_version: 1, kind: "evidence-index", entries }));
 }
-async function readProjectPolicyDigest(layout) {
-    try {
-        const value = JSON.parse(await readFile(layout.projectPolicyJson, "utf8"));
-        if (typeof value.digest === "string" && /^[0-9a-f]{64}$/u.test(value.digest)) {
-            return value.digest;
-        }
-        return sha256Hex(await readFile(layout.projectPolicyJson));
-    }
-    catch (error) {
-        if (error.code === "ENOENT")
-            return null;
-        throw error;
-    }
-}
 /** Read-only observation of freshness-covered facts for status/Release checks. */
 export async function observeHandoffFreshnessFacts(workspace, loopId) {
     const layout = resolveLayout(workspace, loopId);
@@ -115,7 +111,7 @@ export async function observeHandoffFreshnessFacts(workspace, loopId) {
         const [sourceManifest, treeManifest, workspaceManifest, runtimeManifest, projectPolicyDigest, evidenceManifestDigest] = await Promise.all([
             buildSourceManifest({ root: manifestRoot, include: [], exclusions: [...CONTROL_EXCLUSIONS], declaredArtifacts: [] }),
             buildTreeManifest({ root: manifestRoot, include: [], exclusions: [...CONTROL_EXCLUSIONS] }),
-            buildWorkspaceManifest({ root: manifestRoot, include: ["**"], exclusions: [...CONTROL_EXCLUSIONS], declaredArtifacts: [] }),
+            buildEvidenceWorkspaceManifest(manifestRoot),
             buildRuntimeManifest(manifestRoot),
             readProjectPolicyDigest(layout),
             digestEvidenceIndex(layout.evidenceRoot),
@@ -145,55 +141,32 @@ export async function observeHandoffFreshnessFacts(workspace, loopId) {
 function errorCode(error) {
     return error.code;
 }
-async function nextCheckpointSequence(layout) {
-    await mkdir(layout.checkpointsRoot, { recursive: true });
-    let entries;
-    try {
-        entries = await readdir(layout.checkpointsRoot);
-    }
-    catch (error) {
-        if (errorCode(error) === "ENOENT")
-            return 1;
-        throw error;
-    }
-    let max = 0;
-    for (const entry of entries) {
-        const match = /^(\d+)\.json$/u.exec(entry);
-        if (match !== null)
-            max = Math.max(max, Number(match[1]));
-    }
-    return max + 1;
-}
 export async function writeCheckpoint(input) {
+    return withAuthorityCommit(input.workspace, input.loopId, {}, () => writeCheckpointUnderAuthority(input));
+}
+async function writeCheckpointUnderAuthority(input) {
     if (input.resumeEntry.trim() === "") {
         throw new LoopError("SCHEMA_INVALID", "A checkpoint resume entry is required.");
     }
     const layout = resolveLayout(input.workspace, input.loopId);
+    const view = await readCommittedLedger(layout);
+    const facts = checkpointFacts(view);
     const ledger = await openLedger(layout);
-    const snapshot = await ledger.snapshot();
-    const sequence = await nextCheckpointSequence(layout);
-    const status = input.status ?? snapshot.status;
-    const phase = input.phase ?? snapshot.phase;
-    const committed = await ledger.transact("CHECKPOINT", await ledger.cursor(), async () => {
-        const content = {
-            schema_version: 1,
-            loop_id: input.loopId,
-            sequence,
-            phase,
-            status,
-            source_head_sha: input.sourceHeadSha,
-            completed_work_item_ids: [...input.completedWorkItemIds],
-            evidence_ids: [...input.evidenceIds],
-            blocker: input.blocker,
-            resume_entry: input.resumeEntry,
-        };
-        const checkpoint = validateSchema("checkpoint", {
-            ...content,
-            digest: sha256Hex(canonicalJsonBytes(content)),
-        });
-        await atomicWriteJson(join(layout.checkpointsRoot, `${sequence}.json`), checkpoint);
-        return checkpoint;
-    });
+    const content = {
+        schema_version: 1,
+        loop_id: input.loopId,
+        sequence: nextCommittedCheckpointSequence(view),
+        phase: input.phase ?? view.snapshot.phase,
+        status: input.status ?? view.snapshot.status,
+        source_head_sha: input.sourceHeadSha,
+        completed_work_item_ids: [...(input.completedWorkItemIds ?? facts.completed_work_item_ids)],
+        evidence_ids: [...(input.evidenceIds ?? facts.evidence_ids)],
+        blocker: input.blocker,
+        resume_entry: input.resumeEntry,
+        analysis_context: facts.analysis_context ?? null,
+    };
+    const checkpoint = validateSchema("checkpoint", { ...content, digest: sha256Hex(canonicalJsonBytes(content)) });
+    const committed = await ledger.commitCheckpoint(input.expectedCursor ?? view.cursor, checkpoint);
     return committed.artifact;
 }
 function openCriticalOrHigh(findings) {
@@ -204,6 +177,7 @@ function openCriticalOrHigh(findings) {
 function buildHandoffContent(input, snapshot, releaseRequiredGates) {
     return {
         schema_version: 1,
+        task_kind: "IMPLEMENT",
         loop_id: input.loopId,
         markdown_language: snapshot.markdown_language,
         source_head_sha: input.sourceHeadSha,
@@ -287,6 +261,13 @@ async function assertFinalizable(input, layout) {
     if (!input.dispatchConsistent) {
         throw new LoopError("HARNESS_DRIFT", "Dispatch state is inconsistent with the sealed Harness.");
     }
+    if (!input.reviewGateId)
+        throw new LoopError("AUTHORIZATION_REQUIRED", "Finalize requires an independent joint review of the integrated result.");
+    const subject = finalReviewSubject(input);
+    const joint = await assertJointReviewPassed({ workspace: input.workspace, loopId: input.loopId, gateId: input.reviewGateId,
+        gate: "FINAL_INTEGRATED", subjectDigest: reviewSubjectDigest(subject), acceptance: input.h1.acceptance, minimumRisk: (await readProjectPolicy(layout))?.risk_class ?? "LOW" });
+    if (!joint.implementerActors.includes(input.actorRole) || joint.requiredReviewers.some(entry => entry.actor === input.actorRole))
+        throw new LoopError("AUTHORIZATION_REQUIRED", "Final review must identify the actual implementer and remain independent.");
     const persistedVerdict = await readPersistedVerdict(input.workspace, input.loopId);
     if (persistedVerdict === null || persistedVerdict.kind !== "PASS") {
         throw new LoopError("AUTHORIZATION_REQUIRED", "Finalize requires a persisted PASS Review verdict.", {
@@ -323,8 +304,29 @@ async function assertFinalizable(input, layout) {
     }
     return { snapshot, releaseRequiredGates: summary.releasePending };
 }
-export async function finalizeHandoff(input) {
+export function finalReviewSubject(input) {
+    return { kind: "DIFF", sourceDigest: input.reviewedTreeDigest, harnessDigest: input.h1.digest, waveInputDigest: input.h1.wave_input_digest,
+        baseSha: input.sourceHeadSha, headSha: input.sourceHeadSha, coordinates: ["**"], acceptance: input.h1.acceptance,
+        evidenceManifestDigest: input.evidenceManifestDigest };
+}
+async function finalizeHandoffUnderControl(input) {
     const layout = resolveLayout(input.workspace, input.loopId);
+    const admission = await readCommittedLedger(layout);
+    if (admission.snapshot.handoff_digest !== null)
+        throw new LoopError("INVALID_TRANSITION", "Final Handoff is immutable and cannot be overwritten.");
+    const evidence = await verifyRegisteredEvidence(layout, input.h1);
+    const observed = await observeHandoffFreshnessFacts(input.workspace, input.loopId);
+    if (observed.kind !== "OBSERVED")
+        throw new LoopError("HARNESS_DRIFT", observed.reason);
+    const declared = { sourceHeadSha: input.sourceHeadSha, reviewedTreeDigest: input.reviewedTreeDigest,
+        workspaceDigest: input.workspaceDigest, sourceManifestDigest: input.sourceManifestDigest, runtimeManifestDigest: input.runtimeManifestDigest,
+        projectPolicyDigest: input.projectPolicyDigest, h1Digest: input.h1.digest, loopMarkdownDigest: input.loopMarkdownDigest, evidenceManifestDigest: input.evidenceManifestDigest };
+    for (const key of Object.keys(declared)) {
+        if (declared[key] !== observed.facts[key])
+            throw new LoopError("HARNESS_DRIFT", "Finalize facts differ from the observed workspace.", { field: key });
+    }
+    const policyDigest = await assertCurrentProjectPolicy(layout, input.h1.project_policy_digest);
+    input = { ...input, evidence, harnessFacts: { ...input.harnessFacts, projectPolicyDigest: policyDigest, evidence } };
     const { snapshot, releaseRequiredGates } = await assertFinalizable(input, layout);
     const ledger = await openLedger(layout, input.fault === "after-handoff-commit"
         ? {
@@ -335,8 +337,9 @@ export async function finalizeHandoff(input) {
         }
         : {});
     const content = buildHandoffContent(input, snapshot, releaseRequiredGates);
+    await verifyRegisteredEvidence(layout, input.h1);
     // finalize_event_sequence is computed against the live cursor after Intent.
-    const committed = await ledger.transact("HANDOFF", await ledger.cursor(), async (transactionId) => {
+    const committed = await ledger.transact("HANDOFF", admission.cursor, async (transactionId) => {
         const live = await ledger.snapshot();
         const withSequence = {
             ...content,
@@ -364,6 +367,8 @@ export async function finalizeHandoff(input) {
     return committed.artifact;
 }
 export async function verifyHandoffFreshness(handoff, facts) {
+    if (handoff.schema_version !== 1)
+        throw new LoopError("STALE_HANDOFF", "Analysis Handoffs require source snapshot and deliverable freshness verification.");
     const mismatches = [];
     if (facts.sourceHeadSha !== handoff.source_head_sha)
         mismatches.push("source_head_sha");
@@ -393,52 +398,42 @@ function generateChildLoopId() {
     const stamp = new Date().toISOString().replace(/[^0-9]/gu, "").slice(0, 14);
     return parseLoopId(`loop-${stamp}-${randomBytes(5).toString("hex")}`);
 }
-export async function createChildLoop(input) {
+export async function createChildLoop(input, options = {}) {
     if (input.task.trim() === "") {
         throw new LoopError("SCHEMA_INVALID", "A Child Loop task description is required.");
     }
     if (input.reason.trim() === "") {
         throw new LoopError("SCHEMA_INVALID", "A Child Loop reason is required.");
     }
+    if (!input.activation)
+        throw new LoopError("AUTHORIZATION_REQUIRED", "A Child Loop requires its original user activation request.");
+    const activation = input.activation ? await resolveActivation(input.workspace, input.activation) : undefined;
+    if (activation && (!activation.persistent || activation.operation !== "START" || activation.needs_clarification))
+        throw new LoopError("AUTHORIZATION_REQUIRED", "A Child Loop requires its own start authorization.");
     const parentLayout = resolveLayout(input.workspace, input.parentLoopId);
-    const parentLedger = await openLedger(parentLayout);
-    const parent = await parentLedger.snapshot();
+    const { snapshot: parent } = await readCommittedLedger(parentLayout);
     if (parent.loop_id !== input.parentLoopId) {
         throw new LoopError("INVALID_LOOP_ID", "Parent Loop identity mismatch.", { loop_id: input.parentLoopId });
     }
     const childId = generateChildLoopId();
     const childLayout = resolveLayout(input.workspace, childId);
-    await mkdir(childLayout.loopRoot, { recursive: true });
-    await atomicWriteJson(childLayout.loopJson, {
-        schema_version: 2,
-        loop_id: childId,
-        parent_loop_id: input.parentLoopId,
-        phase: "NEW",
-        status: "ACTIVE",
-        markdown_language: parent.markdown_language,
-        last_event_sequence: 0,
-        last_event_hash: GENESIS_DIGEST,
-        current_harness_revision: null,
-        current_harness_digest: null,
-        handoff_digest: null,
+    await withProjectAuthorityFence(input.workspace, async () => {
+        const current = await resolveActivation(input.workspace, input.activation);
+        if (!current.persistent || current.operation !== "START" || current.needs_clarification)
+            throw new LoopError("AUTHORIZATION_REQUIRED", "Child start authority changed before Bootstrap.");
+        const { ledger: childLedger } = await initializeLoop({ workspace: input.workspace, loopId: childId,
+            task: input.task, request: input.activation, parentLoopId: input.parentLoopId, markdownLanguage: parent.markdown_language });
+        await childLedger.transition("ORIENTING", "ACTIVE", await childLedger.cursor());
     });
-    const childLedger = await openLedger(childLayout);
-    const identityRoot = childLayout.workspaceRoot;
-    await childLedger.transact("BOOTSTRAP", await childLedger.cursor(), async () => {
-        const h0 = await forgeH0({
-            loopId: childId,
-            repositoryId: sha256Hex(Buffer.from(`pi-loop/repository/v1\0${identityRoot}`, "utf8")),
-            repositoryRoot: identityRoot,
-            readablePaths: ["**"],
-            repositoryRulesDigest: sha256Hex(canonicalJsonBytes({ parent_loop_id: input.parentLoopId, reason: input.reason })),
-            exploreCapabilities: ["native-search"],
-            networkClass: "DISABLED",
-        });
-        await mkdir(childLayout.harnessRoot, { recursive: true });
-        await atomicWriteJson(join(childLayout.harnessRoot, "h0-discovery.json"), h0);
-        return h0;
+    return withAuthorityCommit(input.workspace, childId, { beforeCommit: () => options.beforePublication?.(childId) }, async () => {
+        const snapshot = (await readCommittedLedger(childLayout)).snapshot;
+        await assertControlPath(input.workspace, childId, join(childLayout.loopRoot, "narrative.json"));
+        await assertControlPath(input.workspace, childId, childLayout.loopMarkdown);
+        await atomicWriteFile(join(childLayout.loopRoot, "narrative.json"), new TextEncoder().encode(JSON.stringify({ task: input.task, journey: [input.reason] })));
+        await atomicWriteFile(childLayout.loopMarkdown, new TextEncoder().encode(renderLoopMarkdown({ loopId: childId, phase: snapshot.phase, status: snapshot.status,
+            problemAndContract: [input.task], designAndSafetyInvariants: [], outOfScope: [], tasks: [input.task], report: [], verification: [], reviewAndResidualRisk: [], journeyLog: [input.reason], evidenceDigests: [], manifests: [] }, snapshot.markdown_language)));
+        return snapshot;
     });
-    return childLedger.transition("ORIENTING", "ACTIVE", await childLedger.cursor());
 }
 export async function readHandoff(workspace, loopId) {
     const layout = resolveLayout(workspace, loopId);
@@ -450,5 +445,12 @@ export async function readHandoff(workspace, loopId) {
             return null;
         throw error;
     }
+}
+export async function finalizeHandoff(input) {
+    return withPlanRevisionControl(input.workspace, input.loopId, async () => {
+        await assertPlanRevisionAllowsDispatch(input.workspace, input.loopId, input.h1.digest, input.h1.wave_input_digest);
+        await assertSettledDispatch(input.workspace, input.loopId);
+        return finalizeHandoffUnderControl(input);
+    });
 }
 //# sourceMappingURL=handoff.js.map

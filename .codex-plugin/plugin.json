@@ -1,25 +1,24 @@
 {
-  "name": "pi-loop-engineering",
-  "version": "0.3.5",
+  "name": "loop-engineering",
+  "version": "0.8.1+codex.20261104061931",
   "license": "AGPL-3.0-only",
-  "description": "From Prompt Engineering to Loop Engineering for Physical AI.",
+  "description": "From Prompt Engineering to Loop Engineering.",
   "author": {
     "name": "xucong"
   },
   "keywords": [
-    "physical-ai",
-    "pi",
     "loop-engineering",
-    "robotics",
-    "release",
+    "ai",
+    "software-engineering",
+    "verification",
     "knowledge-evolution",
     "adversarial-review"
   ],
   "skills": "./skills/",
   "interface": {
-    "displayName": "PI Loop Engineering",
-    "shortDescription": "From Prompt Engineering to Loop Engineering for Physical AI.",
-    "longDescription": "PI Loop Engineering (PI = Physical AI) turns prompts into controlled engineering loops with H0/H1 harnesses, bounded Sub-agent dispatch, risk-adaptive independent Review, immutable Final Handoff, separately authorized Release, and proposal-only Knowledge Evolution. The committed runtime is Node.js JavaScript ESM only.",
+    "displayName": "Loop Engineering",
+    "shortDescription": "From Prompt Engineering to Loop Engineering.",
+    "longDescription": "AI-assisted engineering through one Loop Engineering skill: persistent implementation, planning and review tasks, bounded independent agents, read-only progress snapshots, verified reports or immutable engineering Handoff, and reviewed project knowledge.",
     "developerName": "xucong",
     "category": "Developer Tools",
     "capabilities": [
@@ -27,10 +26,7 @@
       "Write"
     ],
     "defaultPrompt": [
-      "$loop-engineering — Bootstrap, harness, implement, review, and hand off a Physical AI coding loop.",
-      "$status — inspect Loop state without changing it.",
-      "$release — assess Final Handoff readiness or perform an authorized release action.",
-      "$knowledge-evolution — propose improvements from completed Handoffs and Releases."
+      "$loop-engineering implement the task with reviewed planning, bounded agents, verification, and project knowledge."
     ]
   }
 }

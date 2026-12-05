@@ -1,9 +1,10 @@
+import { ensureFixtureAuthority } from "../helpers/real-evidence.js";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import type { Digest, LoopId } from "../../src/contracts/domain.js";
+import { sha256Hex, type Digest, type LoopId } from "../../src/contracts/domain.js";
 import { openLedger } from "../../src/core/ledger.js";
 import { parseLoopId, resolveLayout, type LoopLayout } from "../../src/core/paths.js";
 import {
@@ -22,10 +23,11 @@ const digest = (character: string): Digest => character.repeat(64) as Digest;
 const sourceDigest = digest("a");
 
 async function reviewingLayout(t: TestContext, loopId: LoopId): Promise<LoopLayout> {
-  const root = await mkdtemp(join(tmpdir(), "pi-review-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-review-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const layout = resolveLayout(root, loopId);
   const ledger = await openLedger(layout);
+  await ensureFixtureAuthority(root, loopId);
   for (const phase of [
     "ORIENTING", "CONTRACTED", "PLANNED", "HARNESSING", "IMPLEMENTING", "VERIFYING", "REVIEWING",
   ] as const) {
@@ -79,7 +81,7 @@ function findingUpdate(layout: LoopLayout, overrides: Partial<FindingUpdate> = {
 test("risk gates are adaptive but final independent review is universal", () => {
   assert.deepEqual(requiredReviewGates("LOW"), ["FINAL_DIFF"]);
   assert.deepEqual(requiredReviewGates("MEDIUM"), ["PLAN", "FINAL_DIFF"]);
-  assert.deepEqual(requiredReviewGates("HIGH"), ["PLAN", "CODE", "SAFETY_ENVIRONMENT"]);
+  assert.deepEqual(requiredReviewGates("HIGH"), ["PLAN", "CODE", "SAFETY_ENVIRONMENT", "FINAL_DIFF"]);
 });
 
 test("classifyRisk elevates persistence and safety domains", () => {
@@ -177,5 +179,19 @@ test("aggregateVerdict passes when gates Findings and evidence converge", () => 
     budgets: { attemptsUsed: 1, attempts: 3, reviewsUsed: 1, reviews: 2, transitionsUsed: 4, transitions: 10 },
   };
   const verdict = aggregateVerdict(input);
+  assert.equal(verdict.kind, "PASS");
+});
+
+test("PLAN reviewer admission uses typed plan text without fabricated Diff coordinates", async (t) => {
+  const layout = await reviewingLayout(t, parseLoopId("loop-plan-admit"));
+  const text = "Implement bounded change and verify acceptance.";
+  const assignment = await admitReviewer(reviewerRequest(layout, { gate: "PLAN", subject: { kind: "PLAN", text, acceptance: ["Tests pass."] }, sourceDigest: sha256Hex(text), diffCoordinates: [] }));
+  assert.equal(assignment.subject?.kind, "PLAN");
+  assert.deepEqual(assignment.diffCoordinates, []);
+  await assert.rejects(admitReviewer(reviewerRequest(layout, { gate: "PLAN", diffCoordinates: [] })), /typed immutable plan text/);
+});
+
+test("a passing result can consume the final allowed review round", () => {
+  const verdict = aggregateVerdict({ workspace: "/tmp", loopId: parseLoopId("budget-final-pass"), risk: "LOW", completedGates: ["FINAL_DIFF"], findings: [], evidenceFresh: true, oscillation: false, budgets: { attemptsUsed: 3, attempts: 3, reviewsUsed: 2, reviews: 2, transitionsUsed: 10, transitions: 10 } });
   assert.equal(verdict.kind, "PASS");
 });

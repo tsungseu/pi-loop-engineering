@@ -1,12 +1,14 @@
+import { reviewedFixtureInput } from "../helpers/real-evidence.js";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { Digest, LoopId } from "../../src/contracts/domain.js";
-import { openLedger, type LedgerFaultPoint, type LoopLedger } from "../../src/core/ledger.js";
+import { openLedger, readCommittedLedger, type LedgerFaultPoint, type LoopLedger } from "../../src/core/ledger.js";
 import { parseLoopId, resolveLayout, type LoopLayout } from "../../src/core/paths.js";
 import { sealH1, type H1Input } from "../../src/core/harness.js";
+import { initializeLoop } from "../../src/core/initialization.js";
 
 const digest = (character: string): Digest => character.repeat(64) as Digest;
 
@@ -33,7 +35,6 @@ function executionInput(loopId: LoopId): H1Input {
     budgets: { attempts: 3, reviews: 2, transitions: 10 },
     stopRules: ["Stop on drift."],
     resultSchemas: ["agent-result"],
-    planReview: "PASSED",
   };
 }
 
@@ -41,10 +42,14 @@ async function harnessingLedger(
   t: TestContext,
   point: LedgerFaultPoint,
 ): Promise<{ ledger: LoopLedger; layout: LoopLayout }> {
-  const root = await mkdtemp(join(tmpdir(), `pi-harness-${point}-`));
+  const root = await mkdtemp(join(tmpdir(), `pai-harness-${point}-`));
   t.after(() => rm(root, { recursive: true, force: true }));
   const layout = resolveLayout(root, parseLoopId(`loop-${point}`));
-  const setup = await openLedger(layout);
+  const { ledger: setup, authorization } = await initializeLoop({ workspace: root, loopId: layout.loopId,
+    task: "Implement the bounded task.", request: { prompt: "$loop-engineering implement the bounded task" } });
+  assert.equal(authorization.capabilities.control_write, true);
+  assert.equal(authorization.capabilities.source_write, true);
+  assert.deepEqual((await readCommittedLedger(layout)).transactions.map(entry => entry.kind), ["BOOTSTRAP", "AUTHORIZATION"]);
   for (const phase of ["ORIENTING", "CONTRACTED", "PLANNED", "HARNESSING"] as const) {
     await setup.transition(phase, "ACTIVE", await setup.cursor());
   }
@@ -74,7 +79,7 @@ for (const boundary of boundaries) {
   test(`Harness transaction recovery at ${boundary.point} follows committed events as truth`, async (t) => {
     const { ledger, layout } = await harnessingLedger(t, boundary.point);
     await assert.rejects(
-      sealH1(executionInput(layout.loopId), ledger),
+      sealH1(await reviewedFixtureInput(layout.workspaceRoot, executionInput(layout.loopId)), ledger),
       new RegExp(boundary.point),
     );
 

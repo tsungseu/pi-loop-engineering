@@ -1,45 +1,47 @@
 # Security and Safety Boundaries
 
-PI Loop Engineering is an orchestration and evidence control plane. Hard isolation remains with the Codex host sandbox, tool approvals, filesystem permissions, and external-system controls.
+Loop Engineering is a project-local engineering orchestration and evidence control plane. Hard isolation remains with the host sandbox, tool approvals, filesystem permissions and external-system controls.
 
-## Orchestration Limits
+## Authorization and migration
 
-- Plugin invocation is not authorization for push, PR/MR, tag, publish, deployment, HIL, real-robot execution, or actuation.
-- Exactly four public Skills exist. There is no Router Skill and no Init/alias surface that can widen authority.
-- Exact `$loop-engineering` is required before persistent `.ai-loop/` mutation. Implicit complex-implementation selection stays session-only.
-- `$status` and session-only Review paths are read-only. `$knowledge-evolution` writes proposals only and never applies them.
-- Sub-agents cannot recursively dispatch, write the ledger, or claim Release/physical authority except through the Release Action Envelope path.
+- `$loop-engineering` is the single public entry. Plan, review, status, watch, knowledge and resume are modes, not separate authority surfaces or promised host slash registrations.
+- Explicit scoped implementation grants persistent engineering, proposals, reviewed knowledge adoption and bounded plan revision by default; user denial or limits take precedence. Discovery alone stays session-only. Empty, quoted, explanatory and obsolete commands cannot bootstrap a Loop.
+- Current authorization grants, policies and proposals require v2. Prior versions and old commands are rejected with migration guidance; there is no compatibility adapter that upgrades authority. Existing evidence and baseline backups must be preserved.
+- Plan/status/watch/knowledge queries do not acquire implementation authority. Continuing work requires the verified current task, repository, scope and grant.
+- Knowledge adoption is advisory project memory, not permission to execute a procedure or change code, AGENTS, Skills, policy or global memories. No global/external knowledge synchronization is provided.
 
-## Host Enforcement
+## Independent review and plan control
 
-- Claude Code and Cursor guardrail hooks (`hooks/claude/`, `hooks/cursor/`) inject session context and prompt before risky shell actions; they do not grant Release, ledger, or physical-action authority.
-- Path containment, symlink escape rejection, worktree isolation, and lease fencing are enforced in the Node runtime.
-- Runtime Gate and the Dispatch Broker reject controller-mediated writes without a current H1, and reject sealed results that drift from WaveInput/lease identity.
-- Without host hooks, out-of-band raw tool writes are detected and blocked from evidence admission and Finalize; the plugin does not claim OS-level interception.
+PLAN, each BATCH, and FINAL_INTEGRATED require distinct correctness/feasibility and constraints/evidence reviewers and sessions; HIGH risk adds safety/environment. Authors cannot approve their own subject. Review subject and raw receipts are digest-bound and copied to controlled storage. Missing, timeout, conflicting, REVISE or rejected reviews block the gate; two rounds is the maximum. Process exit success and caller-supplied PASS/PASSED are insufficient.
 
-## Evidence and Hash-Chain Limits
+Plan revision uses locks, an immutable scoped candidate and a persistent dispatch fence. It accounts for outstanding work and requires fresh independent review before promotion and new WaveInput/H1. It cannot widen paths/capabilities/budgets or weaken acceptance and stop rules. Stale attempts remain stale. Final verdicts and Handoff must consume the current integrated review gate, not a historical approval.
 
-- `.ai-loop/**` is locally tamper-evident engineering evidence, not a cryptographic trust root. Export or sign evidence when independent trust is required.
-- Never record secrets or a complete process environment in command evidence.
-- Hash chains, digests, and manifests detect local drift; they do not attest model identity against a same-user process that can replace local state.
+## Host and runtime enforcement
 
-## Secret Handles
+- Runtime path containment, symlink rejection, worktree/lease identity and fencing constrain controller-mediated actions. Native role files do not enforce the sandbox.
+- Independent reviewers run in separate fresh `codex exec --sandbox read-only` processes. Review output is outside source, exclusively created, streamed and bounded; timeout kills the POSIX process group. Platform-specific process-tree behavior must be validated separately.
+- H1 and Dispatch Broker checks cannot intercept arbitrary out-of-band raw tool writes. The host sandbox/permissions provide that isolation; later evidence admission detects relevant drift.
+- Sub-agents must not recurse, write shared authoritative ledgers directly, or claim release/physical authority. Model escalation retains the original semantic role and access limits.
+- Watch is a foreground read-only observer: no mkdir, recovery, repair, access-log writing, background service or task termination. Untrusted terminal controls are removed. Observation events cannot transition the committed phase, prove acceptance or grant authority.
 
-- Secrets enter manifests only as provider/handle/version references.
-- Secret material must not be copied into LOOP Markdown, Handoff prose, proposal bodies, or command transcripts.
+## Evidence, receipts and trust
 
-## Physical-Action JIT Authorization
+`.ai-loop/**` is locally tamper-evident evidence, not a cryptographic trust root. Hash chains, manifests, source bindings and copied receipts detect drift; they do not prove that a hostile same-user coordinator is honest, that a requested alias names the actual backend model, or that locally supplied session metadata is independently attested. Use independently secured exports/signatures when that trust is required.
 
-- Physical and external actions require a scoped Action Envelope, current authorization, and immediate revalidation before execution.
-- Release readiness is not execution permission. Envelope target, branch, grantor, and expiry are rebound at action time.
-- A verification environment’s evidence does not automatically prove another environment.
+Separate committed ledger facts from task observations, requested model settings from provider identity, historical evidence from fresh validation, and software tests from replay/simulation/HIL/physical environments. No evidence for one environment proves another.
 
-## Rollback
+## Secrets and knowledge
 
-- Final Handoff records residual risk and rollback intent, but Release owns action-time rollback proof for external/hardware steps.
-- Failed or interrupted Release actions must reconcile before retry; blind replay of lost responses is rejected.
-- Crash recovery prefers fail-closed reconcile over speculative continuation.
+Do not capture complete environments, credentials or secret values in transcripts, LOOP/Handoff Markdown, proposals or memory entries. Use provider/handle/version references. Independently check knowledge privacy, risk, source integrity, scope, dependencies, counterexamples and advisory-only authority. A stale knowledge version or conflicting overlapping entry blocks adoption; corrections, merges and revocations require named targets and fresh review. HIGH-risk executable procedures are not automatically adopted as project memory.
 
-## Reporting
+APPROVED proposal, accepted memory and APPLIED engineering change are different claims. Only a new authorized implementation Loop can support APPLIED. Rejected, unreviewed or stale knowledge must not be silently promoted.
 
-Report a symbolic-link, path traversal, transaction rollback, authorization, or gate-bypass issue before using the affected command in a production workflow.
+## Removed release execution and recovery
+
+Release execution core, its CLI and release agents are removed. Historical release schema records are data only; they grant no push, PR/MR, tag, publication, deployment, HIL, robot operation or actuation authority. Use a separately authorized external workflow for those actions.
+
+Recap/adoption is coordinated before the final reply; no host SessionEnd hook is installed. A crash may leave pending closeout, locks or partial observations. Status/watch must not repair them. Authorized retry/reconciliation must preserve sealed Handoff and evidence; never invent successful work to clear pending state.
+
+## Reporting / 安全问题报告
+
+Report path traversal, symlink escape, authority expansion, receipt substitution, unsafe knowledge adoption or review-gate bypass before using the affected path in production. Include the exact version, scoped reproduction and affected evidence without secrets. 本地验证不构成发布、HIL 或真机证明；发现越权、路径逃逸或审查回执替换时，应保留证据并报告，勿用未经验证的结果继续执行。

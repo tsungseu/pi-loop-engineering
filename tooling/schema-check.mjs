@@ -8,10 +8,11 @@ import Ajv2020 from "ajv/dist/2020.js";
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const schemaDirectory = resolve(repositoryRoot, "schemas");
 const expectedNames = [
+  "analysis-deliverable", "analysis-output", "analysis-find-output", "analysis-verify-output", "analysis-workflow", "analysis-validation", "validation-environment", "source-snapshot", "initialization",
   "action-envelope", "agent-bundle", "agent-request", "agent-result", "checkpoint", "event",
-  "evidence", "handoff", "harness", "knowledge-proposal", "loop", "manifest", "preferences",
-  "project-policy", "release", "release-harness", "wave-input", "workflow-spec",
-];
+  "evidence", "handoff", "harness", "knowledge-proposal", "loop", "loop-authorization", "manifest", "preferences",
+  "plan-revision", "project-knowledge-candidate", "project-knowledge-entry", "project-knowledge-manifest", "project-knowledge-review", "project-policy", "recap", "release", "release-harness", "wave-input", "workflow-spec",
+].sort();
 const schemaFiles = (await readdir(schemaDirectory))
   .filter((name) => name.endsWith(".schema.json"))
   .sort();
@@ -20,7 +21,7 @@ const records = [];
 for (const file of schemaFiles) {
   const name = parse(file).name.replace(/\.schema$/, "");
   const schema = JSON.parse(await readFile(resolve(schemaDirectory, file), "utf8"));
-  const expectedId = `https://pi-loop-engineering.local/schemas/${file}`;
+  const expectedId = `https://physical-ai-loop-engineering.local/schemas/${file}`;
   if (schema.$schema !== "https://json-schema.org/draft/2020-12/schema" || schema.$id !== expectedId) {
     throw new Error(`Schema ${file} does not use the locked Draft 2020-12 identity.`);
   }
@@ -28,7 +29,7 @@ for (const file of schemaFiles) {
 }
 
 if (JSON.stringify(records.map(({ name }) => name).sort()) !== JSON.stringify(expectedNames)) {
-  throw new Error(`Expected exactly 18 Schemas: ${expectedNames.join(", ")}.`);
+  throw new Error(`Unexpected Schema family: ${expectedNames.join(", ")}.`);
 }
 
 function visit(value, callback) {
@@ -67,7 +68,7 @@ for (const record of records) {
   visit(record.schema, (value) => {
     if (value === null || typeof value !== "object" || typeof value.$ref !== "string") return;
     const [referenceId = "", fragment = ""] = value.$ref.split("#", 2);
-    const target = referenceId === "" ? record.schema : schemasById.get(referenceId);
+    const target = referenceId === "" ? record.schema : schemasById.get(new URL(referenceId, record.id).href);
     if (target === undefined || resolvePointer(target, fragment) === undefined) {
       throw new Error(`Schema ${record.file} contains unresolved $ref ${value.$ref}.`);
     }
@@ -114,14 +115,13 @@ const validFixtures = {
   "agent-result": { schema_version: 1, request_id: "request-001", loop_id: "loop-001", work_item_id: "work-001", attempt: 1, actor_role: "worker", wave_input_digest: digest, h1_digest: digest, fencing_token: 1, status: "COMPLETED", output_tree_digest: digest, actual_read_set: ["src/input.ts"], actual_write_set: ["src/output.ts"], evidence_ids: ["evidence-001"], artifact_manifest_digest: digest, summary: "The bounded task completed.", digest },
   checkpoint: { schema_version: 1, loop_id: "loop-001", sequence: 1, phase: "VERIFYING", status: "BLOCKED", source_head_sha: sha, completed_work_item_ids: ["work-001"], evidence_ids: ["evidence-001"], blocker: "Hardware is unavailable.", resume_entry: "Resume at the HIL gate.", digest },
   event: { schema_version: 1, sequence: 1, event_id: "event-001", loop_id: "loop-001", type: "LOOP_CREATED", actor_role: "controller", timestamp, previous_hash: digest, payload: { kind: "loop", data_digest: digest }, hash: digest },
-  evidence: { schema_version: 1, evidence_id: "evidence-001", loop_id: "loop-001", work_item_id: "work-001", attempt: 1, actor_role: "worker", h1_digest: digest, wave_input_digest: digest, output_tree_digest: digest, argv: ["npm", "\u6d4b\u8bd5"], executable_path: "C:/\u5de5\u5177/npm.exe", executable_digest: digest, version_argv: ["C:/\u5de5\u5177/npm.exe", "--version"], cwd: "C:/\u9879\u76ee", timeout_ms: 1000, stdout_limit_bytes: 1048576, stderr_limit_bytes: 1048576, started_at: timestamp, ended_at: timestamp, exit_code: 0, exit_signal: null, termination_path: "NATURAL_EXIT", environment_digest: digest, tool_versions: { "C:/\u5de5\u5177/npm.exe": "10.0.0" }, stdout_path: "evidence/\u8f93\u51fa.bin", stdout_digest: digest, stderr_path: "evidence/\u9519\u8bef.bin", stderr_digest: digest, artifact_manifest_digest: digest, result: "PASS" },
+  evidence: { schema_version: 1, kind: "COMMAND", scope: "UNIT", evidence_id: "evidence-001", loop_id: "loop-001", work_item_id: "work-001", attempt: 1, actor_role: "worker", h1_digest: digest, wave_input_digest: digest, output_tree_digest: digest, argv: ["npm", "\u6d4b\u8bd5"], executable_path: "C:/\u5de5\u5177/npm.exe", executable_digest: digest, version_argv: ["C:/\u5de5\u5177/npm.exe", "--version"], cwd: "C:/\u9879\u76ee", timeout_ms: 1000, stdout_limit_bytes: 1048576, stderr_limit_bytes: 1048576, started_at: timestamp, ended_at: timestamp, exit_code: 0, exit_signal: null, termination_path: "NATURAL_EXIT", environment_digest: digest, tool_versions: { "C:/\u5de5\u5177/npm.exe": "10.0.0" }, stdout_path: "evidence/\u8f93\u51fa.bin", stdout_digest: digest, stderr_path: "evidence/\u9519\u8bef.bin", stderr_digest: digest, artifact_manifest_digest: digest, result: "PASS" },
   handoff: { schema_version: 1, loop_id: "loop-001", markdown_language: "en-US", source_head_sha: sha, reviewed_tree_digest: digest, workspace_digest: digest, source_manifest_digest: digest, runtime_manifest_digest: digest, project_policy_digest: digest, h0_digest: digest, h1_revision: 1, h1_digest: digest, loop_markdown_digest: digest, agent_bundle_digests: [digest], evidence_manifest_digest: digest, review_verdict: "PASS", residual_risks: ["Release authorization remains separate."], rollback: { target: "release-001", procedure: ["Restore the prior commit."], triggers: ["Verification regression."], estimated_recovery_minutes: 10 }, release_required_gates: ["hil"], recommended_release_actions: ["commit", "run-hil"], finalize_event_sequence: 10, digest },
   harness: { schema_version: 1, kind: "H0", loop_id: "loop-001", revision: 0, repository_id: "repository-001", repository_root: "C:/workspace", readable_paths: ["src/**"], repository_rules_digest: digest, explore_capabilities: ["native-search"], network_class: "DISABLED", denied_actions: ["push", "run-hil"], digest },
-  "knowledge-proposal": { schema_version: 1, proposal_id: "proposal-001", proposal_type: "PROJECT_KNOWLEDGE", status: "PROVISIONAL", markdown_language: "en-US", source_loop_ids: ["loop-001"], source_handoff_digests: [digest], observation_count: 1, explicit_user_correction: false, correction_provenance: [], counterexamples: [], privacy_review: "No sensitive content is included.", expected_benefit: "Reduce repeated review work.", safety_impact: "No safety boundary changes.", offline_evaluation: ["Replay prior cases."], canary: ["Use in one child Loop."], rollback: ["Supersede the proposal."], review_date: "2026-08-06", implementation_loop_id: null, digest },
-  loop: { schema_version: 2, loop_id: "loop-001", parent_loop_id: null, phase: "NEW", status: "ACTIVE", markdown_language: "en-US", last_event_sequence: 0, last_event_hash: "0".repeat(64), current_harness_revision: null, current_harness_digest: null, handoff_digest: null },
+  loop: { schema_version: 2, task_kind: "IMPLEMENT", loop_id: "loop-001", parent_loop_id: null, phase: "NEW", status: "ACTIVE", markdown_language: "en-US", last_event_sequence: 0, last_event_hash: "0".repeat(64), current_harness_revision: null, current_harness_digest: null, handoff_digest: null },
   manifest: { schema_version: 1, kind: "source", entries: [{ path: "src/index.ts", mode: "100644", digest, kind: "file" }], digest },
   preferences: { schema_version: 1, markdown_language: "en-US" },
-  "project-policy": { schema_version: 1, risk_class: "HIGH", included_paths: ["src/**"], excluded_paths: [".ai-loop/**"], environment_gates: [{ gate_id: "hil", node: "HIL", owner: "RELEASE_REQUIRED", depends_on: [], evidence_ids: [], requires_new_action: true }], allowed_tools: ["typescript"], denied_actions: ["run-real-robot"], digest },
+  "project-policy": { schema_version: 2, risk_class: "HIGH", included_paths: ["src/**"], excluded_paths: [".ai-loop/**"], environment_gates: [{ gate_id: "hil", node: "HIL", owner: "RELEASE_REQUIRED", depends_on: [], evidence_ids: [], requires_new_action: true }], allowed_tools: ["typescript"], denied_actions: ["run-real-robot"], digest },
   release: { schema_version: 1, release_id: "release-001", loop_id: "loop-001", handoff_digest: digest, phase: "READY", action_envelope_digests: [], operation_ids: [], created_at: timestamp, updated_at: timestamp, release_commit_sha: null, digest },
   "release-harness": { schema_version: 1, kind: "RELEASE", release_id: "release-001", loop_id: "loop-001", handoff_digest: digest, allowed_actions: ["commit", "run-hil"], allowed_targets: ["bench-a"], allowed_tools: ["git", "hil-controller"], expires_at: "2026-08-06T01:00:00.000Z", digest },
   "wave-input": { schema_version: 1, loop_id: "loop-001", wave_id: "wave-001", base_sha: sha, repository_identity_digest: digest, source_manifest_digest: digest, tree_manifest_digest: digest, workspace_manifest_digest: digest, artifact_manifest_digest: digest, h1_policy_digest: digest, digest },
@@ -144,11 +144,14 @@ try {
   await writeFile(enumExportPath, JSON.stringify({ phases: domain.LOOP_PHASES, statuses: domain.LOOP_STATUSES }), "utf8");
   const enumExport = JSON.parse(await readFile(enumExportPath, "utf8"));
   const workflowSchema = records.find(({ name }) => name === "workflow-spec")?.schema;
+  const checkpointSchema = records.find(({ name }) => name === "checkpoint")?.schema;
   if (
     JSON.stringify(workflow.phases) !== JSON.stringify(enumExport.phases)
     || JSON.stringify(workflow.statuses) !== JSON.stringify(enumExport.statuses)
     || JSON.stringify(workflow.phases) !== JSON.stringify(workflowSchema?.properties?.phases?.const)
     || JSON.stringify(workflow.statuses) !== JSON.stringify(workflowSchema?.properties?.statuses?.const)
+    || JSON.stringify(workflow.phases) !== JSON.stringify(checkpointSchema?.properties?.phase?.enum)
+    || JSON.stringify(workflow.statuses) !== JSON.stringify(checkpointSchema?.properties?.status?.enum)
   ) {
     throw new Error("Workflow, TypeScript, and Schema phase/status enums differ.");
   }
@@ -174,7 +177,7 @@ try {
     knowledgeProposalStatus: knowledgeSchema?.properties?.status?.enum,
     manifestKind: manifestSchema?.properties?.kind?.enum,
     manifestEntryKind: manifestSchema?.$defs?.entry?.properties?.kind?.enum,
-    evidenceResult: evidenceSchema?.properties?.result?.enum,
+    evidenceResult: [...evidenceSchema.oneOf[0].properties.result.enum, evidenceSchema.oneOf[1].properties.result.const],
     harnessKind: [harnessSchema?.$defs?.h0?.properties?.kind?.const, harnessSchema?.$defs?.h1?.properties?.kind?.const],
     networkClass: harnessSchema?.$defs?.h0?.properties?.network_class?.enum,
     agentResultStatus: agentResultSchema?.properties?.status?.enum,
@@ -191,6 +194,9 @@ try {
   if (JSON.stringify(Object.keys(generated).sort()) !== JSON.stringify(expectedNames)) {
     throw new Error("Generated validator map does not match the Schema family.");
   }
+  for (const phase of enumExport.phases) for (const status of enumExport.statuses) {
+    if (!generated.checkpoint({ ...validFixtures.checkpoint, phase, status })) throw new Error(`Generated checkpoint validator omits ${phase}/${status}.`);
+  }
 
   englishContract.assertPluginAuthoredEnglish(validFixtures);
   englishContract.assertPluginAuthoredEnglish(typedContracts.typedSchemaFixtures);
@@ -203,7 +209,7 @@ try {
   if (!cjkRejected) throw new Error("English-only fixture enforcement did not reject CJK text.");
 
   for (const name of expectedNames) {
-    const fixture = validFixtures[name];
+    const fixture = validFixtures[name] ?? typedContracts.typedSchemaFixtures[name]?.[0];
     const validate = generated[name];
     if (!validate(fixture)) throw new Error(`Generated validator rejected valid ${name}: ${JSON.stringify(validate.errors)}`);
     if (validate({ ...fixture, unexpected: true })) throw new Error(`Generated validator accepted an open ${name} record.`);
@@ -220,8 +226,21 @@ try {
       }
     }
   }
+  for (const [name, fixtures] of Object.entries(typedContracts.typedOptionalFieldFixtures)) {
+    const validate = generated[name];
+    for (const fixture of fixtures) {
+      if (!validate(fixture)) throw new Error(`Generated validator rejected optional-field ${name}: ${JSON.stringify(validate.errors)}`);
+      if (validate({ ...fixture, unexpected: true })) throw new Error(`Generated validator accepted an open optional-field ${name} record.`);
+      const readiness = fixture.validation_environment;
+      if (readiness) {
+        for (const changed of [{ ...readiness, probes: [...readiness.probes].reverse() }, { ...readiness, probes: readiness.probes.slice(0, -1) }, { ...readiness, status: "NOT_READY", failure_stage: "CMAKE_BUILD" }]) {
+          if (validate({ ...fixture, validation_environment: changed })) throw new Error("Generated evidence validator accepted incomplete, unordered, or NOT_READY passing readiness.");
+        }
+      }
+    }
+  }
 } finally {
   await rm(temporaryRoot, { recursive: true, force: true });
 }
 
-console.log("schema:check PASS: 18 Schemas compiled; TypeScript enums/required fields, union branches, workflow parity, strictness, references, generated validators, and English-only fixtures confirmed.");
+console.log(`schema:check PASS: ${expectedNames.length} Schemas compiled; TypeScript enums/required fields, union branches, workflow parity, strictness, references, generated validators, and English-only fixtures confirmed.`);

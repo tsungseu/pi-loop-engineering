@@ -1,18 +1,16 @@
 {
   "schema_version": 1,
-  "policy_version": "2026-08-06.1",
+  "policy_version": "2026-11-02.1",
   "exact": {
-    "$loop-engineering": "PERSISTENT_LOOP",
-    "$status": "READ_ONLY_STATUS",
-    "$release": "READINESS_OR_AUTHORIZED_RELEASE",
-    "$knowledge-evolution": "PROPOSAL_ONLY_EVOLUTION"
+    "$loop-engineering": "OPERATION_FIRST"
   },
   "implicit": {
     "complex_implementation": "SESSION_ONLY_LOOP",
     "status": "READ_ONLY_STATUS",
     "release": "READINESS_ONLY",
     "knowledge": "RESPONSE_ONLY",
-    "review": "SESSION_ONLY_READ_ONLY_REVIEW"
+    "review": "SESSION_ONLY_READ_ONLY_REVIEW",
+    "plan": "SESSION_ONLY_PLAN"
   },
   "signals": {
     "complex_implementation": [
@@ -38,13 +36,18 @@
       "运行状态",
       "当前 loop",
       "活动 loop",
-      "下一门禁"
+      "下一门禁",
+      "插件状态",
+      "loop 状态",
+      "查看状态"
     ],
     "release": [
       "release readiness",
       "release gate",
       "发布就绪",
-      "发布门禁"
+      "发布门禁",
+      "发布是否就绪",
+      "是否可以发布"
     ],
     "knowledge": [
       "lessons learned",
@@ -52,14 +55,21 @@
       "distill",
       "经验沉淀",
       "改进提案",
-      "总结经验"
+      "总结经验",
+      "总结这次开发经验",
+      "总结开发经验"
     ],
     "review": [
       "adversarial review",
       "independent review",
       "independent adversarial review",
       "对抗性审查",
-      "独立审查"
+      "独立审查",
+      "code review",
+      "review this",
+      "review the",
+      "审查",
+      "审阅代码"
     ],
     "external": [
       "git push",
@@ -90,5 +100,16 @@
       "name": "chinese-deploy-target",
       "regex": "部署.{0,40}(?:到|至)"
     }
-  ]
+  ],
+  "operations": {
+    "help": "HELP",
+    "implementation": "PERSISTENT_LOOP",
+    "resume": "EXISTING_AUTHORITY_ONLY",
+    "plan": "PERSISTENT_LOOP",
+    "review": "PERSISTENT_LOOP",
+    "status": "READ_ONLY_STATUS",
+    "watch": "READ_ONLY_WATCH",
+    "knowledge": "RESPONSE_ONLY"
+  },
+  "legacy_commands": "MIGRATION_REQUIRED_NO_ALIAS"
 }

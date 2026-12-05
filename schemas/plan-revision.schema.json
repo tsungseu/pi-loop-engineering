@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://physical-ai-loop-engineering.local/schemas/plan-revision.schema.json",
+  "title": "Scoped plan revision promotion receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "loop_id", "candidate_digest", "review_round_digest", "authorization_digest", "task_scope_digest", "old_h1_digest", "old_wave_input_digest", "plan_digest"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "loop_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$" },
+    "candidate_digest": { "$ref": "#/$defs/digest" },
+    "review_round_digest": { "$ref": "#/$defs/digest" },
+    "authorization_digest": { "$ref": "#/$defs/digest" },
+    "task_scope_digest": { "$ref": "#/$defs/digest" },
+    "old_h1_digest": { "$ref": "#/$defs/digest" },
+    "old_wave_input_digest": { "$ref": "#/$defs/digest" },
+    "plan_digest": { "$ref": "#/$defs/digest" }
+  },
+  "$defs": { "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+}

@@ -1,3 +1,7 @@
+import { readProjectPolicy } from "./project-policy.js";
+import { assertPlanRevisionAllowsDispatch, withPlanRevisionControl } from "./plan-revision.js";
+import { assertJointReviewPassed, reviewSubjectDigest } from "./review-rounds.js";
+import type { ReviewSubject } from "../contracts/review.js";
 import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -7,7 +11,7 @@ import type { H1Harness } from "../contracts/harness.js";
 import { atomicWriteJson, canonicalJsonBytes } from "./atomic-json.js";
 import { openRepositoryCoordinator, type RepositoryLease } from "./coordinator.js";
 import { evaluateGate, type HarnessFacts } from "./harness.js";
-import { openLedger } from "./ledger.js";
+import { readCommittedLedger, openLedger } from "./ledger.js";
 import {
   canonicalizeExternalRoot,
   captureExternalRootDigests,
@@ -17,13 +21,16 @@ import {
 } from "./manifests.js";
 import { resolveLayout, type LoopLayout } from "./paths.js";
 import { validateSchema } from "./schema.js";
+import { reserveChildSlot, prepareChildSpawn, startChildSlot, releaseChildSlot, cancelReservedChildSlot, childProcessState, readChildSlots, type ChildSlot } from "./child-slots.js";
 
 export type DispatchFaultPoint =
+  | "before-authority-commit"
   | "after-reservation-intent"
   | "after-reservation-artifact"
   | "before-reservation-commit"
   | "after-result-intent"
   | "after-bundle-artifact"
+  | "after-dispatch-settlement"
   | "after-integration-intent"
   | "after-integration-apply";
 
@@ -79,6 +86,7 @@ export interface IntegrationRequest {
   workspace: string;
   loopId: LoopId;
   bundleDigest: Digest;
+  reviewGateId?: string;
   fault?: (point: DispatchFaultPoint) => void | Promise<void>;
 }
 
@@ -94,6 +102,7 @@ export interface DispatchRecovery {
 }
 
 interface ActiveReservation {
+  childSlot: ChildSlot;
   requestId: string;
   workItemId: string;
   attempt: number;
@@ -220,38 +229,17 @@ async function writeDispatchState(layout: LoopLayout, state: DispatchState): Pro
 }
 
 async function loadH1(layout: LoopLayout, digest: Digest): Promise<H1Harness> {
-  const snapshot = JSON.parse(await readFile(layout.loopJson, "utf8")) as { current_harness_digest: Digest | null; current_harness_revision: number | null };
-  if (snapshot.current_harness_digest !== digest || snapshot.current_harness_revision === null) {
-    throw rejected("The H1 digest does not match the current Loop Harness.", {
-      expected: digest,
-      actual: snapshot.current_harness_digest,
-    });
-  }
-  const path = join(layout.harnessRoot, `h1-execution-r${String(snapshot.current_harness_revision).padStart(3, "0")}.json`);
-  const h1 = validateSchema<H1Harness>("harness", JSON.parse(await readFile(path, "utf8")));
-  if (h1.kind !== "H1" || h1.digest !== digest) {
-    throw rejected("The sealed H1 Harness could not be loaded for dispatch.", { path });
-  }
-  return h1;
+  const view = await readCommittedLedger(layout);
+  const artifact = view.transactions.filter(entry => entry.kind === "HARNESS").map(entry => entry.artifact as H1Harness).find(item => item.digest === digest);
+  if (!artifact || view.snapshot.current_harness_digest !== digest) throw rejected("The committed H1 does not match the current Loop Harness.");
+  return validateSchema<H1Harness>("harness", artifact);
 }
 
 async function loadWaveInput(layout: LoopLayout, digest: Digest): Promise<WaveInput> {
-  const directory = join(layout.harnessRoot, "wave-inputs");
-  let entries: string[];
-  try {
-    entries = await readdir(directory);
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") {
-      throw rejected("No WaveInput is available for dispatch.", { directory });
-    }
-    throw error;
-  }
-  for (const entry of entries) {
-    if (!entry.endsWith(".json")) continue;
-    const wave = validateSchema<WaveInput>("wave-input", JSON.parse(await readFile(join(directory, entry), "utf8")));
-    if (wave.digest === digest) return wave;
-  }
-  throw rejected("The WaveInput digest does not match a sealed WaveInput.", { digest });
+  const view = await readCommittedLedger(layout);
+  const artifact = view.transactions.filter(entry => entry.kind === "WAVE_INPUT").map(entry => entry.artifact as WaveInput).find(item => item.digest === digest);
+  if (!artifact) throw rejected("No committed WaveInput matches the requested digest.");
+  return validateSchema<WaveInput>("wave-input", artifact);
 }
 
 function attemptDirectory(layout: LoopLayout, workItemId: string, attempt: number): string {
@@ -446,11 +434,7 @@ async function releaseReservationLeases(
   if (leaseIds.length === 0) return;
   const coordinator = await openRepositoryCoordinator(workspace);
   for (const leaseId of leaseIds) {
-    try {
-      await coordinator.release(leaseId);
-    } catch {
-      // Lease may already be released or expired/reconciled.
-    }
+    await coordinator.release(leaseId);
   }
 }
 
@@ -473,7 +457,7 @@ async function assessWaveInputFreshness(options: {
   const allowed = new Set([
     ...options.integratedWriteSets.map(normalizePath),
     ...options.pendingBundles
-      .filter((bundle) => bundle.status === "PENDING")
+      .filter((bundle) => bundle.status === "PENDING" && bundle.waveInputDigest === options.wave.digest)
       .flatMap((bundle) => bundle.writeSet.map(normalizeObservedPath)),
   ]);
   const unexpected = observed.map(normalizePath).filter((path) => !allowed.has(path));
@@ -557,10 +541,12 @@ function gateFacts(h1: H1Harness, attemptsUsed: number, activeWriteWave: boolean
   };
 }
 
-export async function reserveDispatch(request: DispatchReservation): Promise<AgentRequest> {
+async function reserveDispatchUnderControl(request: DispatchReservation): Promise<AgentRequest> {
+  if (request.mode === "session-only") throw rejected("Session-only agents use ephemeral read-only dispatch, never the persistent broker.");
   const layout = resolveLayout(request.workspace, request.loopId);
   const ledger = await openLedger(layout);
   const state = await readDispatchState(layout);
+  await assertPlanRevisionAllowsDispatch(request.workspace, request.loopId, request.h1Digest, request.waveInputDigest);
   const h1 = await loadH1(layout, request.h1Digest);
   const wave = await loadWaveInput(layout, request.waveInputDigest);
   if (wave.digest !== h1.wave_input_digest) {
@@ -607,12 +593,8 @@ export async function reserveDispatch(request: DispatchReservation): Promise<Age
     throw rejected("Environment mutation is prohibited for Sub-agent dispatch.", { actor_role: request.actorRole });
   }
 
-  const mode = request.mode ?? "persistent";
-  if (mode === "session-only" && request.writeSet.length > 0) {
-    throw rejected("Session-only mode rejects write-capable Sub-agent dispatch.");
-  }
-
   const openReservations = state.reservations.filter((entry) => entry.status === "OPEN");
+  if (openReservations.length >= 4) throw rejected("At most four child agents may be active concurrently.");
   if (openReservations.some((entry) => entry.workItemId === request.workItemId)) {
     throw rejected("An open reservation already exists for this work item.", { work_item_id: request.workItemId });
   }
@@ -660,14 +642,19 @@ export async function reserveDispatch(request: DispatchReservation): Promise<Age
   }
 
   const coordinator = await openRepositoryCoordinator(request.workspace);
+  await coordinator.reconcile();
   const leases: RepositoryLease[] = [];
   let reservationCommitted = false;
+  let childSlot: ChildSlot | undefined;
+  const requestId = randomUUID();
   try {
+    childSlot = await reserveChildSlot({ workspace: request.workspace, loopId: request.loopId, requestId, purpose: "implementation" });
     // Path/external-root leases stay ACTIVE across the Agent window; only short
     // Repository/Loop locks are released when reserve() returns.
     if (request.writeSet.length > 0) {
       leases.push(await coordinator.reserve({
         loopId: request.loopId,
+        requestId,
         kind: "path",
         resources: request.writeSet,
         ttlMs: 300_000,
@@ -676,6 +663,7 @@ export async function reserveDispatch(request: DispatchReservation): Promise<Age
     for (const root of externalRoots) {
       leases.push(await coordinator.reserve({
         loopId: request.loopId,
+        requestId,
         kind: "external-root",
         resources: [root],
         ttlMs: 300_000,
@@ -683,7 +671,6 @@ export async function reserveDispatch(request: DispatchReservation): Promise<Age
     }
 
     const fencingToken = state.next_fencing_token;
-    const requestId = randomUUID();
     const pendingId = randomUUID();
     await writePending(layout, pendingId, {
       kind: "DISPATCH_INTENT",
@@ -748,6 +735,7 @@ export async function reserveDispatch(request: DispatchReservation): Promise<Age
       reservations: [
         ...state.reservations,
         {
+          childSlot,
           requestId,
           workItemId: request.workItemId,
           attempt: nextAttempt,
@@ -769,16 +757,14 @@ export async function reserveDispatch(request: DispatchReservation): Promise<Age
       ],
     };
     await writeDispatchState(layout, nextState);
+    // Persist the possible-spawn window before returning a request to any host adapter.
+    await prepareChildSpawn(request.workspace, childSlot);
     reservationCommitted = true;
   } finally {
     if (!reservationCommitted) {
-      for (const lease of leases) {
-        try {
-          await coordinator.release(lease.leaseId);
-        } catch {
-          // Best-effort rollback of leases acquired before a failed reserve.
-        }
-      }
+      // Retain the process identity if any lease cannot be conclusively settled.
+      await releaseReservationLeases(request.workspace, leases.map(lease => lease.leaseId));
+      if (childSlot) await cancelReservedChildSlot(request.workspace, childSlot);
     }
   }
 
@@ -795,7 +781,7 @@ export async function reserveDispatch(request: DispatchReservation): Promise<Age
   );
 }
 
-export async function acceptAgentResult(input: AcceptAgentResultRequest): Promise<AcceptedAgentBundle> {
+async function acceptAgentResultUnderControl(input: AcceptAgentResultRequest): Promise<AcceptedAgentBundle> {
   const raw = input.result;
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw rejected("AgentResult must be an object.");
@@ -830,6 +816,8 @@ export async function acceptAgentResult(input: AcceptAgentResultRequest): Promis
   if (reservation.actorRole !== result.actor_role) {
     throw rejected("AgentResult actor role does not match the reservation.");
   }
+  const childSlot = (await readChildSlots(input.workspace)).find(slot => slot.slot_id === reservation.childSlot.slot_id);
+  if (!childSlot || childSlot.status !== "RUNNING" || await childProcessState(childSlot) !== "DEAD") throw rejected("A result is accepted only after independent proof that the registered worker process group stopped.");
 
   const allowedWrites = new Set(reservation.writeSet.map(normalizeObservedPath));
   const baseSha = reservation.baseSha
@@ -947,10 +935,42 @@ export async function acceptAgentResult(input: AcceptAgentResultRequest): Promis
   await writeDispatchState(layout, nextState);
   // Path/external-root leases span the Agent window; release on terminal accept.
   await releaseReservationLeases(input.workspace, reservation.leaseIds);
+  await releaseChildSlot(input.workspace, childSlot);
   return { request, result, bundle };
 }
 
-export async function admitIntegration(request: IntegrationRequest): Promise<IntegrationDecision> {
+/** Build the exact batch subject from persisted sealed artifacts, not caller claims. */
+export async function batchReviewSubject(workspace: string, loopId: LoopId, bundleDigest: Digest): Promise<ReviewSubject> {
+  const layout = resolveLayout(workspace, loopId);
+  const state = await readDispatchState(layout);
+  const pending = state.pending_bundles.find(entry => entry.bundleDigest === bundleDigest);
+  if (!pending) throw rejected("No sealed bundle matches the review subject.");
+  const reservation = state.reservations.find(entry => entry.requestId === pending.requestId);
+  if (!reservation) throw rejected("The bundle has no source reservation.");
+  const h1 = await loadH1(layout, reservation.h1Digest);
+  const wave = await loadWaveInput(layout, h1.wave_input_digest);
+  const bundle = validateSchema<AgentBundle>("agent-bundle", JSON.parse(await readFile(join(attemptDirectory(layout, pending.workItemId, reservation.attempt), "bundle.json"), "utf8")));
+  const { digest, ...content } = bundle;
+  if (digest !== bundleDigest || sha256Hex(canonicalJsonBytes(content)) !== digest) throw rejected("Batch artifact digest is invalid.");
+  return { kind: "DIFF", sourceDigest: bundle.output_tree_digest, harnessDigest: h1.digest, waveInputDigest: h1.wave_input_digest,
+    batchId: pending.workItemId, bundleDigest, baseSha: wave.base_sha, headSha: wave.base_sha, coordinates: [...pending.writeSet].sort().length ? [...pending.writeSet].sort() : ["**"], acceptance: h1.acceptance };
+}
+
+/** Derive per-wave integration history from committed bundle/result/request truth. */
+async function integratedWritesForWave(layout: LoopLayout, waveDigest: Digest): Promise<string[]> {
+  const view = await readCommittedLedger(layout);
+  const writes: string[] = [];
+  for (const commit of view.transactions.filter(item => item.kind === "INTEGRATION")) {
+    const bundle = validateSchema<AgentBundle>("agent-bundle", commit.artifact);
+    const result = view.transactions.filter(item => item.kind === "AGENT_RESULT").map(item => item.artifact as AgentResult).find(item => item.digest === bundle.result_digest);
+    const request = view.transactions.filter(item => item.kind === "DISPATCH").map(item => item.artifact as AgentRequest).find(item => item.digest === bundle.request_digest);
+    if (!result || !request || result.request_id !== request.request_id || result.wave_input_digest !== request.wave_input_digest || result.h1_digest !== request.h1_digest) throw rejected("Committed integration lineage is incomplete.");
+    if (result.wave_input_digest === waveDigest) writes.push(...result.actual_write_set.map(normalizePath));
+  }
+  return [...new Set(writes)];
+}
+
+async function admitIntegrationUnderControl(request: IntegrationRequest): Promise<IntegrationDecision> {
   const layout = resolveLayout(request.workspace, request.loopId);
   const ledger = await openLedger(layout);
   const state = await readDispatchState(layout);
@@ -965,8 +985,16 @@ export async function admitIntegration(request: IntegrationRequest): Promise<Int
     return { admitted: false, code: "STALE_AGENT_RESULT", reason: "The sealed bundle is stale relative to integrated changes." };
   }
 
+  if (!request.reviewGateId) throw rejected("Integration requires a passed joint batch review.");
+  const subject = await batchReviewSubject(request.workspace, request.loopId, request.bundleDigest);
+  const review = await assertJointReviewPassed({ workspace: request.workspace, loopId: request.loopId, gateId: request.reviewGateId,
+    gate: "BATCH", subjectDigest: reviewSubjectDigest(subject), acceptance: subject.acceptance, minimumRisk: (await readProjectPolicy(layout))?.risk_class ?? "LOW" });
+  const author = state.reservations.find(entry => entry.requestId === pending.requestId)?.actorRole;
+  if (!author || !review.implementerActors.includes(author) || review.requiredReviewers.some(entry => entry.actor === author)) throw rejected("Batch review does not identify its actual independent implementer.");
+  if (subject.kind === "DIFF") await assertPlanRevisionAllowsDispatch(request.workspace, request.loopId, subject.harnessDigest, subject.waveInputDigest);
   const touched = [...pending.readSet, ...pending.writeSet].map(normalizePath);
-  if (setsIntersect(state.integrated_write_sets, touched)) {
+  const integratedWrites = await integratedWritesForWave(layout, pending.waveInputDigest);
+  if (setsIntersect(integratedWrites, touched)) {
     const nextState: DispatchState = {
       ...state,
       pending_bundles: state.pending_bundles.map((bundle) => (
@@ -994,7 +1022,7 @@ export async function admitIntegration(request: IntegrationRequest): Promise<Int
       workspace: request.workspace,
       wave,
       pending,
-      integratedWriteSets: state.integrated_write_sets,
+      integratedWriteSets: integratedWrites,
       pendingBundles: state.pending_bundles,
     });
     if (!freshness.fresh) {
@@ -1039,7 +1067,7 @@ export async function admitIntegration(request: IntegrationRequest): Promise<Int
           return { ...entry, status: "INTEGRATED" as const };
         }
         const dependencyPaths = [...entry.readSet, ...entry.writeSet].map(normalizePath);
-        if (setsIntersect(pending.writeSet, dependencyPaths)) {
+        if (entry.status === "PENDING" && entry.waveInputDigest === pending.waveInputDigest && setsIntersect(pending.writeSet, dependencyPaths)) {
           return { ...entry, status: "STALE" as const };
         }
         return entry;
@@ -1065,7 +1093,7 @@ export async function admitIntegration(request: IntegrationRequest): Promise<Int
   }
 }
 
-export async function reconcileDispatch(workspace: string, loopId: LoopId): Promise<DispatchRecovery> {
+async function reconcileDispatchUnderControl(workspace: string, loopId: LoopId): Promise<DispatchRecovery> {
   const layout = resolveLayout(workspace, loopId);
   const ledger = await openLedger(layout);
   await ledger.recover();
@@ -1102,9 +1130,10 @@ export async function reconcileDispatch(workspace: string, loopId: LoopId): Prom
     ])],
   };
   await writeDispatchState(layout, next);
-  // Abandoned open attempts release retained path/external-root leases.
+  // Recovery bookkeeping cannot release live/unknown worker path leases or slots.
   for (const entry of previouslyOpen) {
-    await releaseReservationLeases(workspace, entry.leaseIds);
+    const slot = (await readChildSlots(workspace)).find(item => item.slot_id === entry.childSlot.slot_id);
+    if (slot?.status === "RUNNING" && await childProcessState(slot) === "DEAD") await releaseReservationLeases(workspace, entry.leaseIds);
   }
 
   return {
@@ -1115,4 +1144,61 @@ export async function reconcileDispatch(workspace: string, loopId: LoopId): Prom
     abandonedTransactionIds: next.abandoned_transaction_ids,
     completedWorkItemIds: next.completed_work_item_ids,
   };
+}
+
+export async function reconcileDispatch(workspace: string, loopId: LoopId): Promise<DispatchRecovery> {
+  return withPlanRevisionControl(workspace, loopId, () => reconcileDispatchUnderControl(workspace, loopId));
+}
+
+export async function reserveDispatch(request: DispatchReservation): Promise<AgentRequest> {
+  if (request.mode === "session-only") throw rejected("Session-only agents use ephemeral read-only dispatch, never the persistent broker.");
+  return withPlanRevisionControl(request.workspace, request.loopId, () => reserveDispatchUnderControl(request));
+}
+
+/** Host adapters must bind the actual OS child before returning a result. */
+export async function registerDispatchChild(input: { workspace: string; loopId: LoopId; requestId: string; pid: number; processGroup?: boolean; namespaceInitPid?: number }): Promise<void> {
+  if (input.processGroup === false) throw rejected("Implementation workers require a verifiable detached process group; PID-only registration cannot prove descendant termination.");
+  await withPlanRevisionControl(input.workspace, input.loopId, async () => {
+    const state = await readDispatchState(resolveLayout(input.workspace, input.loopId));
+    const reservation = state.reservations.find(item => item.requestId === input.requestId && item.status === "OPEN");
+    if (!reservation) throw rejected("An open implementation reservation is required for process registration.");
+    await startChildSlot(input.workspace, reservation.childSlot, { pid: input.pid, processGroup: input.processGroup ?? true, ...(input.namespaceInitPid === undefined ? {} : { namespaceInitPid: input.namespaceInitPid }) });
+  });
+}
+
+/** Explicitly settle a stopped/abandoned attempt without claiming implementation success. */
+export async function settleDispatchChild(input: { workspace: string; loopId: LoopId; requestId: string; fault?: (point: DispatchFaultPoint) => void | Promise<void> }): Promise<void> {
+  await withPlanRevisionControl(input.workspace, input.loopId, async () => {
+    const layout = resolveLayout(input.workspace, input.loopId);
+    const state = await readDispatchState(layout);
+    const reservation = state.reservations.find(item => item.requestId === input.requestId);
+    if (!reservation) throw rejected("Unknown implementation reservation.");
+    const slot = (await readChildSlots(input.workspace)).find(item => item.slot_id === reservation.childSlot.slot_id);
+    if (slot && await childProcessState(slot) !== "DEAD") throw rejected("Worker process-group termination is not independently proven.");
+    if (!slot && (reservation.status === "OPEN" || reservation.status === "ABANDONED")) throw rejected("Missing process identity cannot prove worker termination.");
+    await releaseReservationLeases(input.workspace, reservation.leaseIds);
+    if (reservation.status === "OPEN" || reservation.status === "ABANDONED") reservation.status = "FAILED";
+    await writeDispatchState(layout, state);
+    await input.fault?.("after-dispatch-settlement");
+    if (slot) await releaseChildSlot(input.workspace, slot);
+  });
+}
+export async function acceptAgentResult(input: AcceptAgentResultRequest): Promise<AcceptedAgentBundle> {
+  const result = validateSchema<AgentResult>("agent-result", input.result);
+  return withPlanRevisionControl(input.workspace, result.loop_id, async () => {
+    await assertPlanRevisionAllowsDispatch(input.workspace, result.loop_id, result.h1_digest, result.wave_input_digest);
+    await loadH1(resolveLayout(input.workspace, result.loop_id), result.h1_digest);
+    return acceptAgentResultUnderControl(input);
+  });
+}
+export async function admitIntegration(request: IntegrationRequest): Promise<IntegrationDecision> {
+  return withPlanRevisionControl(request.workspace, request.loopId, () => admitIntegrationUnderControl(request), true, () => request.fault?.("before-authority-commit"));
+}
+
+/** Fenced results are not evidence that an abandoned worker stopped writing. */
+export async function assertSettledDispatch(workspace: string, loopId: LoopId, options: { allowPendingBundles?: boolean } = {}): Promise<void> {
+  const state = await readDispatchState(resolveLayout(workspace, loopId));
+  if (state.reservations.some(entry => entry.status === "OPEN" || entry.status === "ABANDONED")) throw rejected("Wait for active or abandoned workers to settle before revising or finalizing; reconciliation does not prove process termination.");
+  if ((await readChildSlots(workspace)).some(slot => slot.loop_id === loopId && slot.purpose === "implementation")) throw rejected("Implementation child slots must be settled before revising or finalizing.");
+  if (!options.allowPendingBundles && state.pending_bundles.some(entry => entry.status === "PENDING")) throw rejected("All pending implementation bundles require joint review and integration before finalization.");
 }

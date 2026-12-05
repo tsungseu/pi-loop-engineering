@@ -20,9 +20,10 @@ import {
 import type {
   ContentManifest,
   EvidenceRecord,
+  CommandEvidenceRecord,
   ManifestEntry,
 } from "../contracts/harness.js";
-import { atomicWriteFile, canonicalJsonBytes } from "./atomic-json.js";
+import { atomicWriteFile, atomicWriteJson, canonicalJsonBytes } from "./atomic-json.js";
 import { assertContained } from "./paths.js";
 import { validateSchema } from "./schema.js";
 
@@ -108,6 +109,8 @@ export interface EvidenceBinding {
 export interface EvidenceCommandRequest extends Pick<EvidenceBinding,
   "loopId" | "workItemId" | "attempt" | "actorRole" | "h1Digest" | "waveInputDigest" | "outputTreeDigest"
 > {
+  evidenceId?: string;
+  scope?: CommandEvidenceRecord["scope"];
   executable: string;
   versionArgs: readonly string[];
   args: readonly string[];
@@ -117,6 +120,8 @@ export interface EvidenceCommandRequest extends Pick<EvidenceBinding,
   maxStdoutBytes: number;
   maxStderrBytes: number;
   evidenceDirectory: string;
+  /** Controller-owned private capture location; record paths still name the committed destination. */
+  privateCaptureDirectory?: string;
   declaredArtifacts: readonly ArtifactBinding[];
 }
 
@@ -254,7 +259,7 @@ async function emptyHooksDirectory(): Promise<string> {
     emptyHooksDirectoryPromise = (async () => {
       const { mkdtemp } = await import("node:fs/promises");
       const { tmpdir } = await import("node:os");
-      return mkdtemp(join(tmpdir(), "pi-git-hooks-"));
+      return mkdtemp(join(tmpdir(), "pai-git-hooks-"));
     })();
   }
   return emptyHooksDirectoryPromise;
@@ -365,7 +370,7 @@ async function pathLookupAbsoluteGit(): Promise<string | undefined> {
 }
 
 async function resolveTrustedGitExecutable(): Promise<string> {
-  const override = process.env.PI_LOOP_GIT_PATH;
+  const override = process.env.PAI_LOOP_GIT_PATH;
   if (override !== undefined && !isAbsolute(override)) {
     throw schemaError("The configured Git executable must be an absolute path.");
   }
@@ -1045,6 +1050,7 @@ export async function sealWaveInput(options: WaveInputOptions): Promise<WaveInpu
   const exclusions = normalizeExclusions([...CONTROL_EXCLUSIONS, ...requestedExclusions]);
   const declaredArtifacts = options.declaredArtifacts ?? [];
   const snapshot = await gitSnapshot(options.root);
+  if ((await git(options.root, ["rev-parse", "HEAD"])).toString("utf8").trim() !== options.baseSha) throw schemaError("WaveInput base SHA must bind the current committed HEAD.");
   assertIgnoredInputsBound(snapshot, exclusions, declaredArtifacts);
   await assertCleanSubmodules(snapshot);
   const filesystemCache = await captureWorkspaceEntries(snapshot, declaredArtifacts, exclusions);
@@ -1077,6 +1083,18 @@ export async function sealWaveInput(options: WaveInputOptions): Promise<WaveInpu
     h1_policy_digest: options.h1PolicyDigest,
   };
   return validateSchema<WaveInput>("wave-input", { ...content, digest: sha256Hex(canonicalJsonBytes(content)) });
+}
+
+/** Evidence binds working bytes and rejects ignored or dirty-submodule inputs. */
+export async function buildEvidenceWorkspaceManifest(root: string): Promise<ContentManifest> {
+  const snapshot = await gitSnapshot(root);
+  const exclusions = [...CONTROL_EXCLUSIONS];
+  assertIgnoredInputsBound(snapshot, exclusions, []);
+  await assertCleanSubmodules(snapshot);
+  const cache = await captureWorkspaceEntries(snapshot, [], exclusions);
+  const manifest = await buildGitManifest("workspace", { root, include: ["**"], exclusions, declaredArtifacts: [] }, snapshot, cache);
+  await assertSealedSnapshotStable(snapshot, cache);
+  return manifest;
 }
 
 function evidenceEnvironment(allowlist: readonly string[]): { env: NodeJS.ProcessEnv; digest: Digest } {
@@ -1238,17 +1256,13 @@ function executeBoundedProcess(options: {
       void termination.then(
         () => {
           settle(() => {
-            if (overflow !== undefined) {
-              rejectPromise(schemaError(`Evidence ${overflow} exceeded its explicit byte limit.`, { stream: overflow }));
-              return;
-            }
             resolvePromise({
               stdout: Buffer.concat(stdout),
               stderr: Buffer.concat(stderr),
               exitCode,
               signal,
-              timedOut,
-              terminationPath: spawnError === undefined ? terminationPath : "SPAWN_ERROR",
+              timedOut: timedOut || overflow !== undefined,
+              terminationPath: overflow !== undefined ? `${overflow.toUpperCase()}_LIMIT_${terminationPath}` : spawnError === undefined ? terminationPath : "SPAWN_ERROR",
             });
           });
         },
@@ -1265,6 +1279,8 @@ function executeBoundedProcess(options: {
       const next = (stream === "stdout" ? stdoutBytes : stderrBytes) + chunk.byteLength;
       const limit = stream === "stdout" ? options.maxStdoutBytes : options.maxStderrBytes;
       if (next > limit) {
+        const kept = chunk.subarray(0, Math.max(0, limit - (stream === "stdout" ? stdoutBytes : stderrBytes)));
+        if (stream === "stdout") stdout.push(kept); else stderr.push(kept);
         overflow = stream;
         terminateOnce();
         return;
@@ -1365,13 +1381,15 @@ function validateEvidenceRequest(request: EvidenceCommandRequest): void {
   ) throw schemaError("Evidence command input is invalid.");
 }
 
-export async function runEvidenceCommand(request: EvidenceCommandRequest): Promise<EvidenceRecord> {
+export async function runEvidenceCommand(request: EvidenceCommandRequest): Promise<CommandEvidenceRecord> {
   validateEvidenceRequest(request);
+  if (request.evidenceId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u.test(request.evidenceId)) throw schemaError("Invalid evidence identifier.");
   const cwd = await realpath(resolve(request.cwd));
   const evidenceDirectory = await assertContained(
     cwd,
     isAbsolute(request.evidenceDirectory) ? request.evidenceDirectory : resolve(cwd, request.evidenceDirectory),
   );
+  const captureDirectory = request.privateCaptureDirectory === undefined ? evidenceDirectory : await realpath(request.privateCaptureDirectory);
   const environment = evidenceEnvironment(request.envAllowlist);
   const executable = await resolvedExecutable(request.executable, cwd);
   const executableVersion = await captureExecutableVersion(
@@ -1392,7 +1410,7 @@ export async function runEvidenceCommand(request: EvidenceCommandRequest): Promi
     maxStderrBytes: request.maxStderrBytes,
   });
   const endedAt = new Date().toISOString();
-  const evidenceId = `evidence-${sha256Hex(canonicalJsonBytes({
+  const evidenceId = request.evidenceId ?? `evidence-${sha256Hex(canonicalJsonBytes({
     actor_role: request.actorRole,
     attempt: request.attempt,
     ended_at: endedAt,
@@ -1403,8 +1421,8 @@ export async function runEvidenceCommand(request: EvidenceCommandRequest): Promi
   const stdoutPath = resolve(evidenceDirectory, `${evidenceId}.stdout.bin`);
   const stderrPath = resolve(evidenceDirectory, `${evidenceId}.stderr.bin`);
   await Promise.all([
-    atomicWriteFile(stdoutPath, execution.stdout),
-    atomicWriteFile(stderrPath, execution.stderr),
+    atomicWriteFile(resolve(captureDirectory, `${evidenceId}.stdout.bin`), execution.stdout),
+    atomicWriteFile(resolve(captureDirectory, `${evidenceId}.stderr.bin`), execution.stderr),
   ]);
   const stdoutDigest = sha256Hex(execution.stdout);
   const stderrDigest = sha256Hex(execution.stderr);
@@ -1428,9 +1446,12 @@ export async function runEvidenceCommand(request: EvidenceCommandRequest): Promi
     ...await artifactEntries(cwd, request.declaredArtifacts),
     ...streamEntries,
   ]);
+  await atomicWriteJson(resolve(captureDirectory, `${evidenceId}.manifest.json`), artifactManifest);
   const toolVersions = { [executable.path]: executableVersion };
   const record = {
     schema_version: 1 as const,
+    kind: "COMMAND" as const,
+    scope: request.scope ?? "SOURCE_STATIC",
     evidence_id: evidenceId,
     loop_id: request.loopId,
     work_item_id: request.workItemId,
@@ -1461,11 +1482,14 @@ export async function runEvidenceCommand(request: EvidenceCommandRequest): Promi
     artifact_manifest_digest: artifactManifest.digest,
     result: !execution.timedOut && execution.exitCode === 0 ? "PASS" as const : "FAIL" as const,
   };
-  return validateSchema<EvidenceRecord>("evidence", record);
+  const validated = validateSchema<CommandEvidenceRecord>("evidence", record);
+  await atomicWriteJson(resolve(captureDirectory, `${evidenceId}.json`), validated);
+  return validated;
 }
 
 export function verifyEvidenceBinding(record: EvidenceRecord, expected: EvidenceBinding): void {
   validateSchema<EvidenceRecord>("evidence", record);
+  if (record.kind !== "COMMAND") throw schemaError("Observation evidence cannot satisfy an execution binding.");
   const mismatches: string[] = [];
   if (record.loop_id !== expected.loopId) mismatches.push("loop_id");
   if (record.work_item_id !== expected.workItemId) mismatches.push("work_item_id");

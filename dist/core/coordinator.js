@@ -5,6 +5,7 @@ import { LoopError, sha256Hex } from "../contracts/domain.js";
 import { atomicWriteJson, canonicalJsonBytes } from "./atomic-json.js";
 import { acquireLock, withOrderedLocks } from "./lock.js";
 import { resolveCoordinationRoot } from "./paths.js";
+import { childProcessState, withChildSlotGuard } from "./child-slots.js";
 const systemClock = { now: () => new Date() };
 function repositoryStatePath(root) {
     return join(root, "repository.json");
@@ -109,12 +110,13 @@ function isStoredLease(value) {
     if (value === null || typeof value !== "object" || Array.isArray(value))
         return false;
     const record = value;
-    return typeof record.leaseId === "string"
+    return (record.requestId === undefined || (typeof record.requestId === "string" && record.requestId.length > 0))
+        && typeof record.leaseId === "string"
         && typeof record.loopId === "string"
-        && typeof record.kind === "string"
-        && Array.isArray(record.resources)
-        && typeof record.fencingToken === "number"
-        && typeof record.expiresAt === "string"
+        && ["branch", "path", "integration", "external-root"].includes(String(record.kind))
+        && Array.isArray(record.resources) && record.resources.length > 0 && record.resources.every(item => typeof item === "string" && item.length > 0)
+        && Number.isSafeInteger(record.fencingToken) && Number(record.fencingToken) > 0
+        && typeof record.expiresAt === "string" && Number.isFinite(Date.parse(record.expiresAt))
         && (record.status === "ACTIVE" || record.status === "RELEASED")
         && typeof record.acquiredAt === "string";
 }
@@ -157,6 +159,7 @@ async function appendCoordinatorEvent(root, type, payload) {
 function publicLease(lease) {
     return {
         leaseId: lease.leaseId,
+        ...(lease.requestId === undefined ? {} : { requestId: lease.requestId }),
         loopId: lease.loopId,
         kind: lease.kind,
         resources: [...lease.resources],
@@ -164,24 +167,66 @@ function publicLease(lease) {
         expiresAt: lease.expiresAt,
     };
 }
+function matchingWorkers(lease, slots) {
+    return slots.filter(slot => slot.purpose === "implementation" && slot.loop_id === lease.loopId && (lease.requestId === undefined || slot.request_id === lease.requestId));
+}
+async function hasUnsettledWorkers(slots) {
+    for (const slot of slots)
+        if (slot.purpose === "implementation" && await childProcessState(slot) !== "DEAD")
+            return true;
+    return false;
+}
+async function retainWorkerLease(lease, slots) {
+    if (lease.kind !== "path" && lease.kind !== "external-root")
+        return false;
+    const workers = matchingWorkers(lease, slots);
+    if (lease.requestId !== undefined && workers.length === 0)
+        return true; // Missing identity is not termination proof.
+    return hasUnsettledWorkers(workers);
+}
+async function assertWorkerLeaseRelease(lease, slots) {
+    if (lease.kind !== "path" && lease.kind !== "external-root")
+        return;
+    const workers = matchingWorkers(lease, slots);
+    if (lease.requestId !== undefined && workers.length === 0)
+        throw rejected("Missing worker identity cannot release its repository lease.");
+    for (const slot of workers) {
+        if (slot.status === "RESERVED" && slot.controller_pid === process.pid && process.platform === "linux") {
+            const boot = (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
+            const stat = await readFile("/proc/self/stat", "utf8");
+            if (slot.controller_identity === `${boot}:${stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]}`)
+                continue;
+        }
+        if (await childProcessState(slot) !== "DEAD")
+            throw rejected("Live or unknown implementation workers retain their repository leases.");
+    }
+}
 class Coordinator {
     root;
+    workspace;
     clock;
-    constructor(root, clock) {
+    constructor(root, workspace, clock) {
         this.root = root;
+        this.workspace = workspace;
         this.clock = clock;
     }
     async activeLeases() {
-        const read = await readState(this.root);
-        if (read.kind !== "VALID") {
-            throw new LoopError("RECONCILE_REQUIRED", "Repository coordinator state must be reconciled before use.", {
-                root: this.root,
-            });
+        const lock = await acquireLock({ target: repositoryLockTarget(this.root), ownerId: "coordinator-observe", ttlMs: 30_000, clock: this.clock });
+        try {
+            return await lock.runExclusive(() => withChildSlotGuard(this.workspace, async (slots) => {
+                const read = await readState(this.root);
+                if (read.kind !== "VALID")
+                    throw new LoopError("RECONCILE_REQUIRED", "Repository coordinator state must be reconciled before use.", { root: this.root });
+                const active = [];
+                for (const lease of read.state.leases)
+                    if (lease.status === "ACTIVE" && (Date.parse(lease.expiresAt) > this.clock.now().getTime() || await retainWorkerLease(lease, slots)))
+                        active.push(publicLease(lease));
+                return active;
+            }));
         }
-        const now = this.clock.now().getTime();
-        return read.state.leases
-            .filter((lease) => lease.status === "ACTIVE" && Date.parse(lease.expiresAt) > now)
-            .map(publicLease);
+        finally {
+            await lock.release();
+        }
     }
     async reserve(request) {
         if (!Number.isSafeInteger(request.ttlMs) || request.ttlMs <= 0) {
@@ -220,19 +265,21 @@ class Coordinator {
             if (repositoryLock === undefined || loopLock === undefined) {
                 throw new LoopError("RECONCILE_REQUIRED", "Ordered Repository/Loop locks were not acquired.");
             }
-            return repositoryLock.runExclusive(async () => loopLock.runExclusive(async () => {
+            return repositoryLock.runExclusive(async () => loopLock.runExclusive(() => withChildSlotGuard(this.workspace, async (slots) => {
                 const read = await readState(this.root);
                 if (read.kind === "MALFORMED") {
                     throw new LoopError("RECONCILE_REQUIRED", "Repository coordinator state is malformed and must be reconciled.", {
                         root: this.root,
                     });
                 }
+                if (read.kind === "MISSING" && await hasUnsettledWorkers(slots))
+                    throw new LoopError("RECONCILE_REQUIRED", "Missing repository state cannot be rebuilt while implementation workers are live or unknown.");
                 const state = read.kind === "MISSING" ? emptyState() : read.state;
                 const now = this.clock.now().getTime();
                 for (const lease of state.leases) {
                     if (lease.status !== "ACTIVE")
                         continue;
-                    if (Date.parse(lease.expiresAt) <= now) {
+                    if (Date.parse(lease.expiresAt) <= now && !await retainWorkerLease(lease, slots)) {
                         throw new LoopError("RECONCILE_REQUIRED", "An expired repository lease requires explicit reconcile before reservation.", {
                             lease_id: lease.leaseId,
                         });
@@ -248,6 +295,7 @@ class Coordinator {
                 const fencingToken = state.next_fencing_token;
                 const lease = {
                     leaseId: randomUUID(),
+                    ...(request.requestId === undefined ? {} : { requestId: request.requestId }),
                     loopId: request.loopId,
                     kind: request.kind,
                     resources: [...normalizedResources],
@@ -275,7 +323,7 @@ class Coordinator {
                     state_digest: sha256Hex(canonicalJsonBytes(next)),
                 });
                 return publicLease(lease);
-            }));
+            })));
         });
     }
     async release(leaseId) {
@@ -285,10 +333,11 @@ class Coordinator {
                 root: this.root,
             });
         }
-        const active = preview.state.leases.find((lease) => lease.leaseId === leaseId && lease.status === "ACTIVE");
-        if (active === undefined) {
-            throw rejected("The lease is not active and cannot be released.", { lease_id: leaseId });
-        }
+        const active = preview.state.leases.find((lease) => lease.leaseId === leaseId);
+        if (active === undefined)
+            throw rejected("Unknown repository lease cannot be released.", { lease_id: leaseId });
+        if (active.status === "RELEASED")
+            return;
         await mkdir(dirname(loopLockTarget(this.root, active.loopId)), { recursive: true });
         await withOrderedLocks({
             kind: "REPOSITORY",
@@ -308,23 +357,25 @@ class Coordinator {
             if (repositoryLock === undefined || loopLock === undefined) {
                 throw new LoopError("RECONCILE_REQUIRED", "Ordered Repository/Loop locks were not acquired.");
             }
-            await repositoryLock.runExclusive(async () => loopLock.runExclusive(async () => {
+            await repositoryLock.runExclusive(async () => loopLock.runExclusive(() => withChildSlotGuard(this.workspace, async (slots) => {
                 const read = await readState(this.root);
                 if (read.kind !== "VALID") {
                     throw new LoopError("RECONCILE_REQUIRED", "Repository coordinator state must be reconciled before release.", {
                         root: this.root,
                     });
                 }
-                const index = read.state.leases.findIndex((lease) => lease.leaseId === leaseId && lease.status === "ACTIVE");
-                if (index < 0) {
-                    throw rejected("The lease is not active and cannot be released.", { lease_id: leaseId });
-                }
+                const index = read.state.leases.findIndex((lease) => lease.leaseId === leaseId);
+                if (index < 0)
+                    throw rejected("Unknown repository lease cannot be released.", { lease_id: leaseId });
+                if (read.state.leases[index].status === "RELEASED")
+                    return;
+                await assertWorkerLeaseRelease(read.state.leases[index], slots);
                 const leases = read.state.leases.map((lease, leaseIndex) => (leaseIndex === index ? { ...lease, status: "RELEASED" } : lease));
                 const next = { ...read.state, leases };
                 await appendCoordinatorEvent(this.root, "LEASE_RELEASE_INTENT", { lease_id: leaseId });
                 await atomicWriteJson(repositoryStatePath(this.root), next);
                 await appendCoordinatorEvent(this.root, "LEASE_RELEASE_COMMIT", { lease_id: leaseId });
-            }));
+            })));
         });
     }
     async reconcile() {
@@ -335,11 +386,13 @@ class Coordinator {
             clock: this.clock,
         });
         try {
-            return await repositoryLock.runExclusive(async () => {
+            return await repositoryLock.runExclusive(() => withChildSlotGuard(this.workspace, async (slots) => {
                 const read = await readState(this.root);
                 const quarantinedPaths = [];
                 const releasedLeaseIds = [];
                 const now = this.clock.now().getTime();
+                if (read.kind !== "VALID" && await hasUnsettledWorkers(slots))
+                    throw new LoopError("RECONCILE_REQUIRED", "Repository state cannot be rebuilt while implementation workers are live or unknown.");
                 if (read.kind === "MALFORMED") {
                     const quarantine = `${repositoryStatePath(this.root)}.quarantine-${randomUUID()}`;
                     try {
@@ -362,13 +415,15 @@ class Coordinator {
                     await atomicWriteJson(repositoryStatePath(this.root), emptyState());
                     return { outcome: "CLEAN", releasedLeaseIds, quarantinedPaths };
                 }
-                const leases = read.state.leases.map((lease) => {
-                    if (lease.status === "ACTIVE" && Date.parse(lease.expiresAt) <= now) {
+                const leases = [];
+                for (const lease of read.state.leases) {
+                    if (lease.status === "ACTIVE" && Date.parse(lease.expiresAt) <= now && !await retainWorkerLease(lease, slots)) {
                         releasedLeaseIds.push(lease.leaseId);
-                        return { ...lease, status: "RELEASED" };
+                        leases.push({ ...lease, status: "RELEASED" });
                     }
-                    return lease;
-                });
+                    else
+                        leases.push(lease);
+                }
                 if (releasedLeaseIds.length === 0) {
                     return { outcome: "CLEAN", releasedLeaseIds, quarantinedPaths };
                 }
@@ -379,7 +434,7 @@ class Coordinator {
                     released_lease_ids: releasedLeaseIds,
                 });
                 return { outcome: "EXPIRED_LEASES_RELEASED", releasedLeaseIds, quarantinedPaths };
-            });
+            }));
         }
         finally {
             await repositoryLock.release();
@@ -389,6 +444,6 @@ class Coordinator {
 export async function openRepositoryCoordinator(workspace, options = {}) {
     const root = await resolveCoordinationRoot(workspace);
     await mkdir(root, { recursive: true });
-    return new Coordinator(root, options.clock ?? systemClock);
+    return new Coordinator(root, workspace, options.clock ?? systemClock);
 }
 //# sourceMappingURL=coordinator.js.map

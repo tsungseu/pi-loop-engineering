@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://physical-ai-loop-engineering.local/schemas/initialization.schema.json",
+  "title": "Verifiable initialization genesis",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "loop_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "repository_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "repository_root": {
+      "type": "string",
+      "minLength": 1
+    },
+    "task": {
+      "type": "string",
+      "minLength": 1
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "task_scope_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "request_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "parent_loop_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "markdown_language": {
+      "enum": [
+        "en-US",
+        "zh-CN"
+      ]
+    },
+    "task_kind": {
+      "enum": [
+        "IMPLEMENT",
+        "PLAN",
+        "REVIEW"
+      ]
+    },
+    "original_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "prompt"
+      ],
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "loop_id": {
+          "type": "string"
+        },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "loop_id": {
+              "type": "string"
+            },
+            "task_scope_digest": {
+              "type": "string"
+            },
+            "authorization_digest": {
+              "type": "string"
+            },
+            "prior_user_request": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "loop_id",
+    "repository_id",
+    "repository_root",
+    "task",
+    "digest",
+    "task_scope_digest",
+    "request_digest",
+    "schema_version",
+    "parent_loop_id",
+    "markdown_language",
+    "task_kind",
+    "original_request"
+  ]
+}

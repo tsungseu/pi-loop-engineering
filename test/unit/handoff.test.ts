@@ -1,13 +1,15 @@
+import { initializeLoop } from "../../src/core/initialization.js";
+import { sealFixtureH1, realFinalizeInput } from "../helpers/real-evidence.js";
 import assert from "node:assert/strict";
-import { access, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { access, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { sha256Hex, type Digest, type LoopId } from "../../src/contracts/domain.js";
-import type { FinalHandoff } from "../../src/contracts/release.js";
-import type { EvidenceRecord, H0Harness, H1Harness } from "../../src/contracts/harness.js";
+import type { ImplementationHandoff } from "../../src/contracts/release.js";
+import type { CommandEvidenceRecord, H0Harness, H1Harness } from "../../src/contracts/harness.js";
 import { canonicalJsonBytes } from "../../src/core/atomic-json.js";
-import { forgeH0, sealH1, type H1Input } from "../../src/core/harness.js";
+import { type H1Input } from "../../src/core/harness.js";
 import {
   createChildLoop,
   finalizeHandoff,
@@ -27,9 +29,11 @@ async function seedPassVerdict(layout: LoopLayout): Promise<void> {
   await recordVerdict(layout.workspaceRoot, layout.loopId, { kind: "PASS" });
 }
 
-function evidence(id: string): EvidenceRecord {
+function evidence(id: string): CommandEvidenceRecord {
   return {
     schema_version: 1,
+    kind: "COMMAND",
+    scope: "SOURCE_STATIC",
     evidence_id: id,
     loop_id: parseLoopId("loop-placeholder"),
     work_item_id: "work-1",
@@ -105,7 +109,6 @@ function executionInput(loopId: LoopId): H1Input {
     budgets: { attempts: 3, reviews: 2, transitions: 20 },
     stopRules: ["Stop on drift."],
     resultSchemas: ["agent-result"],
-    planReview: "PASSED",
   };
 }
 
@@ -115,42 +118,33 @@ async function finalizingContext(t: TestContext, loopId: LoopId): Promise<{
   h0: H0Harness;
   h1: H1Harness;
 }> {
-  const root = await mkdtemp(join(tmpdir(), "pi-handoff-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-handoff-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const layout = resolveLayout(root, loopId);
-  const ledger = await openLedger(layout);
+  const { ledger, h0 } = await initializeLoop({ workspace: root, loopId, task: "Implement a bounded change", request: { prompt: "Create a persistent loop to implement a bounded change" } });
   for (const phase of ["ORIENTING", "CONTRACTED", "PLANNED", "HARNESSING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
   }
-  const h0 = await forgeH0({
-    loopId,
-    repositoryId: "repository-001",
-    repositoryRoot: root,
-    readablePaths: ["src/**"],
-    repositoryRulesDigest: digest("a"),
-    exploreCapabilities: ["native-search"],
-    networkClass: "DISABLED",
-  });
-  const h1 = await sealH1(executionInput(loopId), ledger);
+  const h1 = await sealFixtureH1(root, executionInput(loopId), ledger);
   for (const phase of ["IMPLEMENTING", "VERIFYING", "REVIEWING", "FINALIZING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
   }
   return { layout, ledger, h0, h1 };
 }
 
-function validFinalize(
+async function validFinalize(
   layout: LoopLayout,
   h0: H0Harness,
   h1: H1Harness,
   overrides: Partial<FinalizeInput> = {},
-): FinalizeInput {
+): Promise<FinalizeInput> {
   const evidenceRecord = {
     ...evidence("E-STATIC-1"),
     loop_id: layout.loopId,
     h1_digest: h1.digest,
     wave_input_digest: h1.wave_input_digest,
   };
-  return {
+  return realFinalizeInput({
     workspace: layout.workspaceRoot,
     loopId: layout.loopId,
     actorRole: "worker",
@@ -187,10 +181,10 @@ function validFinalize(
     },
     dispatchConsistent: true,
     ...overrides,
-  };
+  });
 }
 
-function freshnessFrom(handoff: FinalHandoff, overrides: Partial<FreshnessFacts> = {}): FreshnessFacts {
+function freshnessFrom(handoff: ImplementationHandoff, overrides: Partial<FreshnessFacts> = {}): FreshnessFacts {
   return {
     sourceHeadSha: handoff.source_head_sha,
     reviewedTreeDigest: handoff.reviewed_tree_digest,
@@ -211,8 +205,8 @@ test("writeCheckpoint writes increasing checkpoint files with resume entry", asy
     workspace: layout.workspaceRoot,
     loopId: layout.loopId,
     sourceHeadSha: "a".repeat(40),
-    completedWorkItemIds: ["work-1"],
-    evidenceIds: ["E-STATIC-1"],
+    completedWorkItemIds: [],
+    evidenceIds: [],
     blocker: null,
     resumeEntry: "Resume at VERIFYING after pause.",
     status: "PAUSED",
@@ -225,7 +219,7 @@ test("writeCheckpoint writes increasing checkpoint files with resume entry", asy
 
   const second = await writeCheckpoint({
     ...firstInput,
-    completedWorkItemIds: ["work-1", "work-2"],
+    completedWorkItemIds: [],
     blocker: "Waiting on evidence.",
     status: "BLOCKED",
   });
@@ -236,16 +230,16 @@ test("writeCheckpoint writes increasing checkpoint files with resume entry", asy
 test("Final Handoff is single-write and Source drift is stale", async (t) => {
   const { layout, h0, h1 } = await finalizingContext(t, parseLoopId("loop-handoff-immutable"));
   await seedPassVerdict(layout);
-  const input = validFinalize(layout, h0, h1);
+  const input = await validFinalize(layout, h0, h1);
   const handoff = await finalizeHandoff(input);
   assert.equal(handoff.review_verdict, "PASS");
   assert.equal(handoff.h1_digest, h1.digest);
   assert.ok(handoff.release_required_gates.includes("hil"));
   await access(layout.handoffJson);
-  const onDisk = validateDigest(JSON.parse(await readFile(layout.handoffJson, "utf8")) as FinalHandoff);
+  const onDisk = validateDigest(JSON.parse(await readFile(layout.handoffJson, "utf8")) as ImplementationHandoff);
   assert.equal(onDisk.digest, handoff.digest);
 
-  await assert.rejects(finalizeHandoff(input), /immutable/i);
+  await assert.rejects(finalizeHandoff(input), /immutable|closed Loop/i);
   await assert.rejects(
     verifyHandoffFreshness(handoff, freshnessFrom(handoff, { reviewedTreeDigest: digest("x") })),
     /STALE_HANDOFF/,
@@ -255,16 +249,16 @@ test("Final Handoff is single-write and Source drift is stale", async (t) => {
 test("verifyHandoffFreshness accepts matching reviewed Source Policy H1 and evidence", async (t) => {
   const { layout, h0, h1 } = await finalizingContext(t, parseLoopId("loop-handoff-fresh"));
   await seedPassVerdict(layout);
-  const handoff = await finalizeHandoff(validFinalize(layout, h0, h1));
+  const handoff = await finalizeHandoff(await validFinalize(layout, h0, h1));
   await verifyHandoffFreshness(handoff, freshnessFrom(handoff));
 });
 
 test("stale complete Handoff requires a Child Loop and never overwrites", async (t) => {
   const { layout, h0, h1, ledger } = await finalizingContext(t, parseLoopId("loop-child-required"));
   await seedPassVerdict(layout);
-  const handoff = await finalizeHandoff(validFinalize(layout, h0, h1));
+  const handoff = await finalizeHandoff(await validFinalize(layout, h0, h1));
   const before = await readFile(layout.handoffJson);
-  const child = await createChildLoop({
+  const child = await createChildLoop({ activation: { prompt: "Create a persistent loop to implement the child task" },
     workspace: layout.workspaceRoot,
     parentLoopId: layout.loopId,
     reason: "STALE_HANDOFF",
@@ -279,9 +273,23 @@ test("stale complete Handoff requires a Child Loop and never overwrites", async 
   assert.equal(parent.handoff_digest, handoff.digest);
 });
 
-function validateDigest(handoff: FinalHandoff): FinalHandoff {
+function validateDigest(handoff: ImplementationHandoff): ImplementationHandoff {
   const { digest: claimed, ...content } = handoff;
   const expected = sha256Hex(canonicalJsonBytes(content));
   assert.equal(claimed, expected);
   return handoff;
+}
+
+
+for (const rehash of [false, true]) {
+  test(`Finalize rejects policy drift with ${rehash ? "updated" : "retained"} digest and stale harness facts`, async (t) => {
+    const { layout, h0, h1 } = await finalizingContext(t, parseLoopId(`loop-policy-drift-${rehash}`));
+    await seedPassVerdict(layout);
+    const input = await validFinalize(layout, h0, h1);
+    const { digest: oldDigest, ...content } = JSON.parse(await readFile(layout.projectPolicyJson, "utf8"));
+    content.risk_class = "HIGH";
+    const changedDigest = sha256Hex(canonicalJsonBytes(content));
+    await writeFile(layout.projectPolicyJson, JSON.stringify({ ...content, digest: rehash ? changedDigest : oldDigest }));
+    await assert.rejects(finalizeHandoff({ ...input, projectPolicyDigest: rehash ? changedDigest : oldDigest }), /policy/iu);
+  });
 }

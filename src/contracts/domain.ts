@@ -1,3 +1,4 @@
+import type { TaskKind } from "./activation.js";
 import { createHash } from "node:crypto";
 
 export type Brand<T, Name extends string> = T & { readonly __brand: Name };
@@ -6,7 +7,7 @@ export type LoopId = Brand<string, "LoopId">;
 
 export const LOOP_PHASES = [
   "NEW", "ORIENTING", "CONTRACTED", "PLANNED", "PLAN_REVIEW", "HARNESSING",
-  "IMPLEMENTING", "VERIFYING", "REVIEWING", "REMEDIATING", "FINALIZING",
+  "ANALYZING", "IMPLEMENTING", "VERIFYING", "REVIEWING", "REMEDIATING", "FINALIZING",
   "HANDOFF_READY", "CANCELLED",
 ] as const;
 export type LoopPhase = (typeof LOOP_PHASES)[number];
@@ -29,6 +30,7 @@ export interface LoopRecord {
   schema_version: 2;
   loop_id: LoopId;
   parent_loop_id: LoopId | null;
+  task_kind: TaskKind;
   phase: LoopPhase;
   status: LoopStatus;
   markdown_language: MarkdownLanguage;
@@ -62,6 +64,7 @@ export type LoopErrorCode =
   | "INVALID_TRANSITION"
   | "HARNESS_REQUIRED"
   | "HARNESS_DRIFT"
+  | "ISOLATION_UNAVAILABLE"
   | "DISPATCH_REJECTED"
   | "STALE_AGENT_RESULT"
   | "STALE_HANDOFF"

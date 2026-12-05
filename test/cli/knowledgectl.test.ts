@@ -1,3 +1,6 @@
+import { fixtureH0 as forgeH0 } from "../helpers/real-evidence.js";
+import { withActivation, fixtureFile } from "../helpers/activation-fixture.js";
+import { sealFixtureH1, registerFixtureEvidence, recordFixtureReview } from "../helpers/real-evidence.js";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -8,8 +11,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { type Digest } from "../../src/contracts/domain.js";
 import type { FinalHandoff } from "../../src/contracts/release.js";
-import { forgeH0, sealH1 } from "../../src/core/harness.js";
-import { observeHandoffFreshnessFacts } from "../../src/core/handoff.js";
+
+import { observeHandoffFreshnessFacts, finalReviewSubject } from "../../src/core/handoff.js";
 import { openLedger } from "../../src/core/ledger.js";
 import { parseLoopId, resolveLayout } from "../../src/core/paths.js";
 import { recordVerdict } from "../../src/core/review.js";
@@ -40,9 +43,21 @@ function childEnvironment(): NodeJS.ProcessEnv {
   return { ...process.env, PATH: [...extra, process.env.PATH ?? ""].join(separator), GIT_OPTIONAL_LOCKS: "0" };
 }
 
-function runKnowledge(args: readonly string[]): Promise<DistResult> {
+async function runKnowledge(args: readonly string[]): Promise<DistResult> {
+  if (args[0] === "propose" && !args.includes("--request")) {
+    const root = args[args.indexOf("--workspace") + 1]!;
+    const loopId = args[args.indexOf("--loop-id") + 1]!;
+    let source: FinalHandoff | null = null;
+    try { source = JSON.parse(await readFile(join(root, ".ai-loop", "loop", loopId, "handoff.json"), "utf8")); } catch { /* Active-source rejection still uses the public CLI. */ }
+    if (source) args = [...args, "--request", fixtureFile({ prompt: "Create a knowledge proposal from the verified Handoff", content: {
+      lesson: args.includes("zh-CN") ? "Preserve machine result enums while localizing display headings." : "Revalidate raw evidence before using a Handoff for knowledge.",
+      context: "An executed fixture is finalized before reuse.", applicability: ["Completed engineering Loops"],
+      counterexamples: ["An active Loop cannot supply a final Handoff."], suggested_change: "Bind proposals to verified source digests.",
+      evidence_refs: [{ loop_id: loopId, kind: "HANDOFF", id: loopId, digest: source.digest }]
+    } })];
+  }
   return new Promise((resolvePromise) => {
-    const child = spawn(process.execPath, [join(repositoryRoot, "dist", "cli", "knowledgectl.js"), ...args], {
+    const child = spawn(process.execPath, [join(process.env.PAI_TEST_CLI_ROOT ?? join(repositoryRoot, "dist"), "cli", "knowledgectl.js"), ...args], {
       cwd: repositoryRoot,
       env: childEnvironment(),
       stdio: ["ignore", "pipe", "pipe"],
@@ -59,7 +74,7 @@ function runKnowledge(args: readonly string[]): Promise<DistResult> {
 
 function runLoop(args: readonly string[]): Promise<DistResult> {
   return new Promise((resolvePromise) => {
-    const child = spawn(process.execPath, [join(repositoryRoot, "dist", "cli", "loopctl.js"), ...args], {
+    const child = spawn(process.execPath, [join(process.env.PAI_TEST_CLI_ROOT ?? join(repositoryRoot, "dist"), "cli", "loopctl.js"), ...withActivation(args)], {
       cwd: repositoryRoot,
       env: childEnvironment(),
       stdio: ["ignore", "pipe", "pipe"],
@@ -75,7 +90,7 @@ function runLoop(args: readonly string[]): Promise<DistResult> {
 }
 
 async function workspace(t: { after(fn: () => unknown): void }): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "pi-knowledgectl-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-knowledgectl-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }
@@ -86,7 +101,7 @@ async function seedGitWorkspace(root: string): Promise<void> {
   await writeFile(join(root, "src", "target.ts"), "export const target = 1;\n", "utf8");
   await execFileAsync("git", ["-C", root, "add", "."], { env: childEnvironment() });
   await execFileAsync("git", [
-    "-C", root, "-c", "user.name=PI Tests", "-c", "user.email=pi@example.invalid",
+    "-C", root, "-c", "user.name=PAI Tests", "-c", "user.email=pai@example.invalid",
     "commit", "-m", "seed",
   ], { env: childEnvironment() });
 }
@@ -142,7 +157,7 @@ async function prepareFinalizedLoop(root: string, task: string): Promise<{ loopI
     artifact_manifest_digest: digest("8"),
     result: "PASS",
   };
-  const h1 = await sealH1({
+  const h1 = await sealFixtureH1(root, {
     loopId: parseLoopId(loopId),
     objective: "Ship a bounded change.",
     acceptance: ["Tests pass."],
@@ -175,9 +190,8 @@ async function prepareFinalizedLoop(root: string, task: string): Promise<{ loopI
     budgets: { attempts: 3, reviews: 2, transitions: 20 },
     stopRules: ["Stop on drift."],
     resultSchemas: ["agent-result"],
-    planReview: "PASSED",
   }, ledger);
-  evidenceRecord.h1_digest = h1.digest;
+  Object.assign(evidenceRecord, await registerFixtureEvidence(root, parseLoopId(loopId), h1));
   for (const phase of ["IMPLEMENTING", "VERIFYING", "REVIEWING", "FINALIZING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
   }
@@ -185,7 +199,9 @@ async function prepareFinalizedLoop(root: string, task: string): Promise<{ loopI
   const observation = await observeHandoffFreshnessFacts(root, parseLoopId(loopId));
   assert.equal(observation.kind, "OBSERVED", observation.kind === "UNKNOWN" ? observation.reason : "");
   const facts = observation.facts;
+  await recordFixtureReview({ workspace: root, loopId: parseLoopId(loopId), gateId: "fixture-final", gate: "FINAL_INTEGRATED", subject: finalReviewSubject({ h1, ...facts }), implementerActors: ["worker"] });
   const request = {
+    review_gate_id: "fixture-final",
     loop_id: loopId,
     actor_role: "worker",
     source_head_sha: facts.sourceHeadSha,

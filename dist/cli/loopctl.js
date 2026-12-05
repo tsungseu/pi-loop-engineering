@@ -1,3 +1,10 @@
+import { initializeLoop } from "../core/initialization.js";
+import { withAuthorityCommit, assertControlPath } from "../core/authority-fence.js";
+import { watchLoops } from "./watch.js";
+import { recordActivity } from "../core/activity.js";
+import { assertCurrentLoopAuthority } from "../core/activation.js";
+import { beginPlanRevision, promotePlanRevision } from "../core/plan-revision.js";
+import { recordReviewRound, createSessionReviewRound, evaluateReviewRound } from "../core/review-rounds.js";
 import { randomBytes } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { readFile, readdir, realpath } from "node:fs/promises";
@@ -5,14 +12,27 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LOOP_PHASES, LOOP_STATUSES, LoopError, sha256Hex, } from "../contracts/domain.js";
 import { atomicWriteFile, atomicWriteJson, canonicalJsonBytes } from "../core/atomic-json.js";
-import { acceptAgentResult, admitIntegration, reconcileDispatch, reserveDispatch, } from "../core/dispatch.js";
-import { forgeH0 } from "../core/harness.js";
-import { createChildLoop, finalizeHandoff, observeHandoffFreshnessFacts, readHandoff, verifyHandoffFreshness, writeCheckpoint, } from "../core/handoff.js";
-import { openLedger } from "../core/ledger.js";
+import { acceptAgentResult, admitIntegration, batchReviewSubject, reconcileDispatch, reserveDispatch, } from "../core/dispatch.js";
+import { forgeH0, sealH1 } from "../core/harness.js";
+import { runLoopEvidence, verifyRegisteredEvidence, currentHarness } from "../core/evidence.js";
+import { sealWaveInput } from "../core/manifests.js";
+import { assertCurrentProjectPolicy } from "../core/project-policy.js";
+import { createChildLoop, gitRevParseHead, finalizeHandoff, finalReviewSubject, observeHandoffFreshnessFacts, readHandoff, verifyHandoffFreshness, writeCheckpoint, } from "../core/handoff.js";
+import { openLedger, readCommittedLedger } from "../core/ledger.js";
 import { renderLoopMarkdown, resolveMarkdownLanguage } from "../core/markdown.js";
 import { parseLoopId, resolveLayout } from "../core/paths.js";
-import { admitReviewer, aggregateVerdict, listFindings, readPersistedRisk, recordFindingUpdate, recordRisk, recordVerdict, requiredReviewGates, } from "../core/review.js";
+import { admitReviewer, aggregateJointVerdict, listFindings, readPersistedRisk, recordFindingUpdate, recordRisk, recordVerdict, requiredReviewGates, } from "../core/review.js";
 import { validateSchema } from "../core/schema.js";
+import { readActivationRequest, readLoopAuthority, recordLoopAuthorization, resolveActivation, reduceLoopAuthority } from "../core/activation.js";
+import { closeoutLoop, inspectCloseout, validateCloseoutRequest } from "../core/closeout.js";
+import { captureSourceSnapshot, assertSourceSnapshotCurrent } from "../core/subject-snapshot.js";
+import { buildAnalysisSourcePacket } from "../core/analysis-packet.js";
+import { captureAnalysisDeliverable, assertAnalysisDeliverableCurrent, analysisReviewSubject, finalizeAnalysisHandoff, verifyAnalysisHandoffFreshness } from "../core/analysis-deliverable.js";
+import { captureLoopEvidence, verifyAnalysisEvidence } from "../core/evidence.js";
+import { registerAnalysisItems, reserveNextAnalysis, commitAnalysisReceipt, aggregateAnalysis, recoverAnalysis, readAnalysisWorkflow } from "../core/analysis-workflow.js";
+import { registerDispatchChild, settleDispatchChild } from "../core/dispatch.js";
+import { inspectAnalysisContext, finishAnalysis } from "../core/analysis-control.js";
+import { registerAnalysisValidation } from "../core/analysis-validation.js";
 // ---------------------------------------------------------------------------
 // Errors and exit codes
 // ---------------------------------------------------------------------------
@@ -41,6 +61,7 @@ const LOOP_ERROR_EXIT_CODES = {
     STALE_HANDOFF: 14,
     AUTHORIZATION_REQUIRED: 15,
     NON_CONVERGENT: 16,
+    ISOLATION_UNAVAILABLE: 17,
 };
 function classifyError(error) {
     if (error instanceof UsageError) {
@@ -65,11 +86,38 @@ function classifyError(error) {
 // Argument parsing (rejects unknown options before any writes)
 // ---------------------------------------------------------------------------
 const COMMAND_OPTIONS = {
-    start: { required: ["workspace", "task"], optional: ["markdown-language"] },
-    resume: { required: ["workspace", "loop-id"], optional: [] },
+    "source-snapshot": { required: ["workspace", "request"], optional: [] },
+    "analysis-report": { required: ["workspace", "request"], optional: [] },
+    "analysis-finalize": { required: ["workspace", "request"], optional: [] },
+    "analysis-register": { required: ["workspace", "request"], optional: [] },
+    "analysis-reserve": { required: ["workspace", "request"], optional: [] },
+    "analysis-receipt": { required: ["workspace", "request"], optional: [] },
+    "analysis-aggregate": { required: ["workspace", "loop-id"], optional: [] },
+    "analysis-recover": { required: ["workspace", "loop-id"], optional: [] },
+    "analysis-status": { required: ["workspace", "loop-id"], optional: [] },
+    "analysis-context": { required: ["workspace", "loop-id"], optional: [] },
+    "analysis-source-packet": { required: ["workspace", "request"], optional: [] },
+    "analysis-finish": { required: ["workspace", "request"], optional: [] },
+    "analysis-preflight": { required: ["workspace", "request"], optional: [] },
+    "evidence-capture": { required: ["workspace", "request"], optional: [] },
+    "dispatch-process": { required: ["workspace", "request"], optional: [] },
+    "dispatch-settle": { required: ["workspace", "request"], optional: [] },
+    "authority-reduce": { required: ["workspace", "request"], optional: [] },
+    "plan-revision": { required: ["workspace", "request"], optional: [] },
+    "plan-promote": { required: ["workspace", "loop-id", "candidate-digest"], optional: [] },
+    "review-round": { required: ["workspace", "request"], optional: ["mode"] },
+    "review-subject": { required: ["workspace", "loop-id", "gate"], optional: ["bundle-digest"] },
+    "harness-seal": { required: ["workspace", "request"], optional: [] },
+    "evidence-run": { required: ["workspace", "request"], optional: [] },
+    "evidence-verify": { required: ["workspace", "loop-id"], optional: [] },
+    start: { required: ["workspace", "task"], optional: ["markdown-language", "activation", "resume-initialization"] },
+    resume: { required: ["workspace", "loop-id"], optional: ["activation"] },
     transition: { required: ["workspace", "loop-id", "to"], optional: ["status"] },
     "set-markdown-language": { required: ["workspace", "loop-id", "language"], optional: [] },
-    checkpoint: { required: ["workspace", "loop-id", "reason"], optional: [] },
+    checkpoint: { required: ["workspace", "loop-id", "reason"], optional: ["status"] },
+    closeout: { required: ["workspace", "request"], optional: [] },
+    watch: { required: ["workspace"], optional: ["loop-id"] },
+    activity: { required: ["workspace", "request"], optional: [] },
     status: { required: ["workspace"], optional: ["loop-id", "display-language"] },
     reconcile: { required: ["workspace", "loop-id"], optional: [] },
     "dispatch-reserve": { required: ["workspace", "request"], optional: [] },
@@ -80,7 +128,7 @@ const COMMAND_OPTIONS = {
     "finding-update": { required: ["workspace", "request"], optional: [] },
     verdict: { required: ["workspace", "request"], optional: [] },
     finalize: { required: ["workspace", "request"], optional: [] },
-    "child-loop": { required: ["workspace", "parent-loop-id", "reason", "task"], optional: [] },
+    "child-loop": { required: ["workspace", "parent-loop-id", "reason", "task"], optional: ["activation"] },
 };
 function parseArguments(argv) {
     const [command, ...rest] = argv;
@@ -147,7 +195,7 @@ function parseStatus(value) {
 }
 async function deriveRepositoryIdentity(workspace) {
     const repositoryRoot = await realpath(resolve(workspace));
-    const repositoryId = sha256Hex(Buffer.from(`pi-loop/repository/v1\0${repositoryRoot}`, "utf8"));
+    const repositoryId = sha256Hex(Buffer.from(`pai-loop/repository/v1\0${repositoryRoot}`, "utf8"));
     const repositoryRulesDigest = sha256Hex(canonicalJsonBytes({ repository_id: repositoryId }));
     return { repositoryRoot, repositoryId, repositoryRulesDigest };
 }
@@ -173,7 +221,10 @@ async function readNarrative(layout) {
     }
 }
 async function writeNarrative(layout, narrative) {
-    await atomicWriteFile(narrativePath(layout), new TextEncoder().encode(JSON.stringify(narrative)));
+    await withAuthorityCommit(layout.workspaceRoot, layout.loopId, {}, async () => {
+        await assertControlPath(layout.workspaceRoot, layout.loopId, narrativePath(layout));
+        await atomicWriteFile(narrativePath(layout), new TextEncoder().encode(JSON.stringify(narrative)));
+    });
 }
 async function renderLoopFile(layout, snapshot, narrative) {
     const facts = {
@@ -192,7 +243,10 @@ async function renderLoopFile(layout, snapshot, narrative) {
         manifests: [],
     };
     const markdown = renderLoopMarkdown(facts, snapshot.markdown_language);
-    await atomicWriteFile(layout.loopMarkdown, new TextEncoder().encode(markdown));
+    await withAuthorityCommit(layout.workspaceRoot, layout.loopId, { closeout: true }, async () => {
+        await assertControlPath(layout.workspaceRoot, layout.loopId, layout.loopMarkdown);
+        await atomicWriteFile(layout.loopMarkdown, new TextEncoder().encode(markdown));
+    });
 }
 /** True when a Loop has a snapshot and/or a non-empty WAL — not merely a guessed identifier. */
 function hasLedgerEvidence(layout) {
@@ -255,36 +309,53 @@ async function readH0(layout) {
         throw error;
     }
 }
+async function sealHarnessCommandLocked(workspace, requestPath) {
+    const request = await readRequestFile(requestPath);
+    const loopId = parseLoopId(requireString(request, "loop_id"));
+    const layout = resolveLayout(workspace, loopId);
+    const view = await readCommittedLedger(layout);
+    if (view.snapshot.phase !== "HARNESSING" || view.snapshot.status !== "ACTIVE")
+        throw new LoopError("HARNESS_REQUIRED", "Seal requires ACTIVE HARNESSING.");
+    if (request.harness === null || typeof request.harness !== "object")
+        throw new LoopError("SCHEMA_INVALID", "A harness input is required.");
+    const input = request.harness;
+    if (!input.reviewBinding?.gateId)
+        throw new LoopError("HARNESS_REQUIRED", "The current plan needs persisted joint review receipts.");
+    await assertCurrentProjectPolicy(layout, input.projectPolicyDigest);
+    const h0 = await readH0(layout);
+    const ledger = await openLedger(layout);
+    const wave = await sealWaveInput({ root: workspace, loopId, waveId: `wave-${(view.snapshot.current_harness_revision ?? 0) + 1}`,
+        repositoryId: h0.repository_id, baseSha: requireString(request, "base_sha"), h1PolicyDigest: input.projectPolicyDigest });
+    await ledger.transact("WAVE_INPUT", view.cursor, async () => wave);
+    const h1 = await sealH1({ ...input, loopId, waveInputDigest: wave.digest, reviewBinding: { workspace, gateId: input.reviewBinding.gateId } }, ledger);
+    await atomicWriteJson(join(layout.harnessRoot, `h1-${h1.revision}.json`), h1);
+    return h1;
+}
 // ---------------------------------------------------------------------------
 // start / bootstrap
 // ---------------------------------------------------------------------------
+async function sealHarnessCommand(workspace, requestPath) {
+    const request = await readRequestFile(requestPath);
+    const loopId = parseLoopId(requireString(request, "loop_id"));
+    return withAuthorityCommit(workspace, loopId, { implementation: true }, () => sealHarnessCommandLocked(workspace, requestPath));
+}
 export async function bootstrapLoop(request) {
     if (request.task.trim() === "") {
         throw new LoopError("SCHEMA_INVALID", "A start task description is required.");
     }
+    if (!request.activation)
+        throw new LoopError("AUTHORIZATION_REQUIRED", "start requires the original user activation request.");
+    const activation = request.activation ? await resolveActivation(request.workspace, request.activation) : undefined;
+    if (activation && (!activation.persistent || activation.operation !== "START" || activation.needs_clarification)) {
+        throw new LoopError("AUTHORIZATION_REQUIRED", "The original request does not authorize a new persistent Loop.", { activation });
+    }
     const language = await resolveMarkdownLanguage(request.markdownLanguage === undefined
         ? { workspace: request.workspace }
         : { workspace: request.workspace, explicit: request.markdownLanguage });
-    const identity = await deriveRepositoryIdentity(request.workspace);
-    const loopId = generateLoopId();
+    const loopId = request.resumeInitialization ?? generateLoopId();
     const layout = resolveLayout(request.workspace, loopId);
-    const ledger = await openLedger(layout);
-    await ledger.transact("BOOTSTRAP", await ledger.cursor(), async () => {
-        const h0 = await forgeH0({
-            loopId,
-            repositoryId: identity.repositoryId,
-            repositoryRoot: identity.repositoryRoot,
-            readablePaths: ["**"],
-            repositoryRulesDigest: identity.repositoryRulesDigest,
-            exploreCapabilities: ["native-search"],
-            networkClass: "DISABLED",
-        });
-        await atomicWriteJson(join(layout.harnessRoot, "h0-discovery.json"), h0);
-        return h0;
-    });
-    if (language !== "en-US") {
-        await ledger.setMarkdownLanguage(language, await ledger.cursor());
-    }
+    const { ledger } = await initializeLoop({ workspace: request.workspace, loopId, task: request.task, request: request.activation,
+        markdownLanguage: language, ...(request.resumeInitialization ? { resumeInitialization: true } : {}) });
     // Persist the public Markdown sidecar before ORIENTING so a crash after the
     // phase Commit still leaves LOOP.md; re-render after the transition for phase accuracy.
     const narrative = { task: request.task, journey: ["Bootstrapped the Loop to ORIENTING."] };
@@ -292,12 +363,24 @@ export async function bootstrapLoop(request) {
     await renderLoopFile(layout, await ledger.snapshot(), narrative);
     const snapshot = await ledger.transition("ORIENTING", "ACTIVE", await ledger.cursor());
     await renderLoopFile(layout, snapshot, narrative);
-    return snapshot;
+    return { ...snapshot, task_kind: activation.task_kind, capabilities: activation.capabilities };
 }
 // ---------------------------------------------------------------------------
 // resume
 // ---------------------------------------------------------------------------
 export async function resumeLoop(request) {
+    const verified = await readLoopAuthority(request.workspace, request.loopId);
+    assertResumable(verified.snapshot);
+    const originalTask = (await readNarrative(resolveLayout(request.workspace, request.loopId))).task;
+    if (verified.authorization && sha256Hex(originalTask) !== verified.authorization.task_scope_digest)
+        throw new LoopError("AUTHORIZATION_REQUIRED", "The original task narrative differs from its authorized scope.");
+    if (!request.activation)
+        throw new LoopError("AUTHORIZATION_REQUIRED", "resume requires the original user activation request.");
+    const activationRequest = request.activation;
+    const activation = await resolveActivation(request.workspace, { ...activationRequest, loop_id: request.loopId });
+    if (!activation.persistent || activation.operation !== "RESUME" || activation.loop_id !== request.loopId || activation.needs_clarification) {
+        throw new LoopError("AUTHORIZATION_REQUIRED", "The original request does not authorize this continuation.", { activation });
+    }
     assertNoLegacyRuns(request.workspace);
     const layout = resolveLayout(request.workspace, request.loopId);
     assertLedgerEvidence(layout, request.loopId);
@@ -334,7 +417,9 @@ export async function resumeLoop(request) {
             });
         }
     }
-    return snapshot;
+    await recordLoopAuthorization({ workspace: request.workspace, loopId: request.loopId, task: originalTask,
+        request: activationRequest, resolution: activation });
+    return { ...await ledger.snapshot(), task_kind: activation.task_kind, capabilities: activation.capabilities };
 }
 // ---------------------------------------------------------------------------
 // transition
@@ -344,6 +429,9 @@ async function transitionLoop(workspace, loopId, to, status) {
     assertLedgerEvidence(layout, loopId);
     const ledger = await openLedger(layout);
     const snapshot = await ledger.transition(to, status, await ledger.cursor());
+    // Cancellation projections are part of the ledger's bounded terminal commit.
+    if (snapshot.phase === "CANCELLED")
+        return snapshot;
     const narrative = await readNarrative(layout);
     const updated = {
         task: narrative.task,
@@ -377,26 +465,24 @@ async function setMarkdownLanguage(workspace, loopId, language) {
 // ---------------------------------------------------------------------------
 // checkpoint
 // ---------------------------------------------------------------------------
-async function checkpointLoop(workspace, loopId, reason) {
+async function checkpointLoop(workspace, loopId, reason, status) {
     if (reason.trim() === "") {
         throw new LoopError("SCHEMA_INVALID", "A checkpoint reason is required.");
     }
     const layout = resolveLayout(workspace, loopId);
+    if (status !== undefined && status !== "PAUSED" && status !== "BLOCKED")
+        throw new UsageError("Checkpoint status must be PAUSED or BLOCKED.");
     assertLedgerEvidence(layout, loopId);
     const ledger = await openLedger(layout);
-    const snapshot = await ledger.snapshot();
+    const view = await readCommittedLedger(layout);
     await writeCheckpoint({
         workspace,
         loopId,
-        sourceHeadSha: sha256Hex(canonicalJsonBytes({
-            loop_id: loopId,
-            phase: snapshot.phase,
-            sequence: snapshot.last_event_sequence,
-        })),
-        completedWorkItemIds: [],
-        evidenceIds: [],
-        blocker: null,
+        sourceHeadSha: await gitRevParseHead(workspace).catch(() => "UNAVAILABLE"),
+        expectedCursor: view.cursor,
+        blocker: (status ?? view.snapshot.status) === "BLOCKED" ? reason : null,
         resumeEntry: reason,
+        ...(status === undefined ? {} : { status: status }),
     });
     return ledger.snapshot();
 }
@@ -407,9 +493,7 @@ async function reconcileLoop(workspace, loopId) {
     const layout = resolveLayout(workspace, loopId);
     assertLedgerEvidence(layout, loopId);
     const ledger = await openLedger(layout);
-    const report = await ledger.recover();
-    await ensurePublicMarkdown(layout, await ledger.snapshot());
-    return report;
+    return ledger.recover();
 }
 // ---------------------------------------------------------------------------
 // dispatch-reserve / dispatch-accept / integrate / dispatch-reconcile
@@ -506,6 +590,7 @@ async function integrateCommand(workspace, requestPath) {
         workspace,
         loopId: parseLoopId(requireString(record, "loop_id")),
         bundleDigest: requireString(record, "bundle_digest"),
+        ...(typeof record.review_gate_id === "string" ? { reviewGateId: record.review_gate_id } : {}),
     });
 }
 async function dispatchReconcileCommand(workspace, loopId) {
@@ -541,9 +626,11 @@ function optionalFindingSummaries(record, key) {
 async function reviewAdmitCommand(workspace, requestPath) {
     const record = await readRequestFile(requestPath);
     return admitReviewer({
+        ...(record.routing === undefined ? {} : { routing: record.routing }),
         workspace,
         loopId: parseLoopId(requireString(record, "loop_id")),
         gate: requireString(record, "gate"),
+        ...(record.subject ? { subject: record.subject } : {}),
         reviewerActor: requireString(record, "reviewer_actor"),
         implementerActors: optionalStringArray(record, "implementer_actors"),
         baseSha: requireString(record, "base_sha"),
@@ -597,7 +684,7 @@ async function verdictCommand(workspace, requestPath) {
         },
     };
     await recordRisk(workspace, loopId, input.risk, "verdict");
-    const verdict = aggregateVerdict(input);
+    const verdict = await aggregateJointVerdict({ ...input, ...(typeof record.review_gate_id === "string" ? { reviewGateId: record.review_gate_id } : {}) });
     await recordVerdict(workspace, loopId, verdict);
     if (verdict.kind === "NON_CONVERGENT") {
         const layout = resolveLayout(workspace, loopId);
@@ -613,14 +700,11 @@ async function verdictCommand(workspace, requestPath) {
                 sequence: snapshot.last_event_sequence,
                 reason: "NON_CONVERGENT",
             })),
-            completedWorkItemIds: [],
-            evidenceIds: [],
             blocker: verdict.reasons.join("; "),
             resumeEntry: "Create a Child Loop from this Checkpoint; the parent Loop is NON_CONVERGENT.",
             status: "NON_CONVERGENT",
             phase: snapshot.phase,
         });
-        await ledger.transition(snapshot.phase, "NON_CONVERGENT", await ledger.cursor());
     }
     return verdict;
 }
@@ -698,11 +782,12 @@ async function finalizeCommand(workspace, requestPath) {
         recommendedReleaseActions: record.recommended_release_actions,
         harnessFacts: requireHarnessFacts(record),
         dispatchConsistent: record.dispatch_consistent === true,
+        ...(typeof record.review_gate_id === "string" ? { reviewGateId: record.review_gate_id } : {}),
     };
     return finalizeHandoff(input);
 }
-async function childLoopCommand(workspace, parentLoopId, reason, task) {
-    return createChildLoop({ workspace, parentLoopId, reason, task });
+async function childLoopCommand(workspace, parentLoopId, reason, task, activation) {
+    return createChildLoop({ workspace, parentLoopId, reason, task, ...(activation ? { activation } : {}) });
 }
 // ---------------------------------------------------------------------------
 // status (strictly read-only)
@@ -755,7 +840,8 @@ async function readWorkflowTransitions() {
 }
 async function legalNextActions(snapshot, language) {
     const transitions = await readWorkflowTransitions();
-    const targets = transitions[snapshot.phase] ?? [];
+    const targets = (transitions[snapshot.phase] ?? []).filter(target => snapshot.task_kind === "IMPLEMENT" ? target !== "ANALYZING"
+        : ["NEW", "ORIENTING", "CONTRACTED", "ANALYZING", "REVIEWING", "FINALIZING", "HANDOFF_READY", "CANCELLED"].includes(target));
     return targets.map((target) => language === "zh-CN" ? `转换到 ${target}` : `Transition to ${target}`);
 }
 export async function inspectLoops(request) {
@@ -763,6 +849,8 @@ export async function inspectLoops(request) {
     const workspaceLayout = resolveLayout(request.workspace);
     const candidates = await listCandidates(workspaceLayout.loopsRoot);
     const emptyExtras = {
+        authorization: null,
+        closeout: null,
         reviewGates: [],
         findingOwnership: [],
         handoff: null,
@@ -820,10 +908,20 @@ export async function inspectLoops(request) {
     }
     else if (handoffRecord.digest !== selected.handoff_digest) {
         freshness = "STALE";
-        rollback = handoffRecord.rollback;
+        rollback = handoffRecord.schema_version === 1 ? handoffRecord.rollback : null;
         residualRisks = handoffRecord.residual_risks;
-        recommendedReleaseActions = handoffRecord.recommended_release_actions;
-        releaseRequiredGates = handoffRecord.release_required_gates;
+        recommendedReleaseActions = handoffRecord.schema_version === 1 ? handoffRecord.recommended_release_actions : [];
+        releaseRequiredGates = handoffRecord.schema_version === 1 ? handoffRecord.release_required_gates : [];
+    }
+    else if (handoffRecord.schema_version === 2) {
+        residualRisks = [...handoffRecord.residual_risks, ...handoffRecord.findings.filter(f => f.status === "OPEN").map(f => `${f.severity}: ${f.description}`)];
+        try {
+            await verifyAnalysisHandoffFreshness(request.workspace, handoffRecord);
+            freshness = "FRESH";
+        }
+        catch (error) {
+            freshness = error instanceof LoopError && ["STALE_HANDOFF", "HARNESS_DRIFT", "AUTHORIZATION_REQUIRED"].includes(error.code) ? "STALE" : "UNKNOWN";
+        }
     }
     else {
         rollback = handoffRecord.rollback;
@@ -869,6 +967,8 @@ export async function inspectLoops(request) {
         residualRisks,
         recommendedReleaseActions,
         releaseRequiredGates,
+        authorization: (await readLoopAuthority(request.workspace, request.loopId)).authorization,
+        closeout: await inspectCloseout(request.workspace, request.loopId),
     };
 }
 // ---------------------------------------------------------------------------
@@ -878,16 +978,106 @@ async function run(parsed) {
     const { command, options } = parsed;
     const workspace = requireOption(options, "workspace");
     switch (command) {
+        case "source-snapshot": {
+            const r = await readRequestFile(requireOption(options, "request"));
+            return captureSourceSnapshot({ workspace, loopId: parseLoopId(requireString(r, "loop_id")),
+                ...(r.paths === undefined ? {} : { paths: optionalStringArray(r, "paths") }),
+                ...(r.texts === undefined ? {} : { texts: r.texts }),
+                ...(r.exclusions === undefined ? {} : { exclusions: optionalStringArray(r, "exclusions") }) });
+        }
+        case "analysis-register": {
+            const r = await readRequestFile(requireOption(options, "request"));
+            return registerAnalysisItems({ workspace, loopId: parseLoopId(requireString(r, "loop_id")), items: r.items });
+        }
+        case "analysis-reserve": {
+            const r = await readRequestFile(requireOption(options, "request"));
+            return reserveNextAnalysis({ workspace, loopId: parseLoopId(requireString(r, "loop_id")), actor: requireString(r, "actor") });
+        }
+        case "analysis-receipt": {
+            const r = await readRequestFile(requireOption(options, "request"));
+            return commitAnalysisReceipt({ workspace, identity: r.identity });
+        }
+        case "analysis-aggregate": return aggregateAnalysis(workspace, parseLoopId(requireOption(options, "loop-id")));
+        case "analysis-recover": return recoverAnalysis(workspace, parseLoopId(requireOption(options, "loop-id")));
+        case "analysis-status": return readAnalysisWorkflow(workspace, parseLoopId(requireOption(options, "loop-id")));
+        case "analysis-context": return inspectAnalysisContext(workspace, parseLoopId(requireOption(options, "loop-id")));
+        case "analysis-source-packet": {
+            const r = await readRequestFile(requireOption(options, "request"));
+            const snapshot = await assertSourceSnapshotCurrent(workspace, parseLoopId(requireString(r, "loop_id")));
+            return buildAnalysisSourcePacket(workspace, snapshot, r.source_refs);
+        }
+        case "analysis-preflight": {
+            const r = await readRequestFile(requireOption(options, "request"));
+            const binding = await registerAnalysisValidation({ workspace, loopId: parseLoopId(requireString(r, "loop_id")),
+                plan: r.plan,
+                ...(r.timeout_ms === undefined ? {} : { timeout_ms: r.timeout_ms }) });
+            const { probes, ...readiness } = binding.readiness;
+            return { schema_version: 1, kind: "ANALYSIS_PREFLIGHT_SUMMARY", loop_id: binding.loop_id, digest: binding.digest,
+                snapshot_digest: binding.snapshot_digest, plan_digest: binding.plan_digest, plan: binding.plan,
+                environment_digest: binding.readiness.environment_digest, closure_entry_count: binding.resolved?.entries.length ?? 0,
+                resolved: binding.resolved ? { root: binding.resolved.root, closure_manifest_digest: binding.resolved.closure_manifest_digest } : null,
+                readiness: { ...readiness, probes: probes.map(({ stage, exit_code, exit_signal, termination_path }) => ({ stage, exit_code, exit_signal, termination_path })) } };
+        }
+        case "analysis-finish": {
+            const r = await readRequestFile(requireOption(options, "request"));
+            return finishAnalysis({ workspace, loopId: parseLoopId(requireString(r, "loop_id")),
+                ...(r.outcome === undefined ? {} : { outcome: r.outcome }),
+                ...(r.actor_role === undefined ? {} : { actorRole: requireString(r, "actor_role") }),
+                ...(r.deliverable_digest === undefined ? {} : { deliverableDigest: requireDigest(r, "deliverable_digest") }),
+                ...(r.review_gate_id === undefined ? {} : { reviewGateId: requireString(r, "review_gate_id") }),
+                ...(r.reason === undefined ? {} : { reason: requireString(r, "reason") }),
+                ...(r.resume_entry === undefined ? {} : { resume_entry: requireString(r, "resume_entry") }),
+                ...(r.residual_risks === undefined ? {} : { residual_risks: optionalStringArray(r, "residual_risks") }),
+                ...(r.prompt === undefined ? {} : { prompt: requireString(r, "prompt") }),
+                ...(r.lessons === undefined ? {} : { lessons: r.lessons }) });
+        }
+        case "analysis-report": {
+            const r = await readRequestFile(requireOption(options, "request"));
+            return captureAnalysisDeliverable({ workspace, loopId: parseLoopId(requireString(r, "loop_id")), snapshotDigest: requireDigest(r, "snapshot_digest"),
+                acceptance: optionalStringArray(r, "acceptance"), authorActor: requireString(r, "author_actor"), text: requireString(r, "text"),
+                ...(r.findings === undefined ? {} : { findings: r.findings }),
+                ...(r.review_policy === undefined ? {} : { reviewPolicy: r.review_policy }),
+                ...(r.candidate_mappings === undefined ? {} : { candidateMappings: r.candidate_mappings }),
+                ...(r.scope_coverage === undefined ? {} : { scopeCoverage: r.scope_coverage }),
+                ...(r.source_coverage === undefined ? {} : { sourceCoverage: r.source_coverage }) });
+        }
+        case "analysis-finalize": {
+            const r = await readRequestFile(requireOption(options, "request"));
+            return finalizeAnalysisHandoff({ workspace, loopId: parseLoopId(requireString(r, "loop_id")), actorRole: requireString(r, "actor_role"),
+                deliverableDigest: requireDigest(r, "deliverable_digest"), reviewGateId: requireString(r, "review_gate_id"), residualRisks: optionalStringArray(r, "residual_risks") });
+        }
+        case "evidence-capture": return captureLoopEvidence(workspace, await readRequestFile(requireOption(options, "request")));
+        case "dispatch-process": {
+            const r = await readRequestFile(requireOption(options, "request"));
+            if (!Number.isSafeInteger(r.pid) || (r.process_group !== undefined && typeof r.process_group !== "boolean") || (r.namespace_init_pid !== undefined && (!Number.isSafeInteger(r.namespace_init_pid) || Number(r.namespace_init_pid) < 1)))
+                throw new UsageError("A real child PID, boolean process_group and optional positive namespace_init_pid are required.");
+            await registerDispatchChild({ workspace, loopId: parseLoopId(requireString(r, "loop_id")), requestId: requireString(r, "request_id"), pid: r.pid, ...(r.process_group === undefined ? {} : { processGroup: r.process_group }), ...(r.namespace_init_pid === undefined ? {} : { namespaceInitPid: r.namespace_init_pid }) });
+            return { registered: true };
+        }
+        case "dispatch-settle": {
+            const r = await readRequestFile(requireOption(options, "request"));
+            await settleDispatchChild({ workspace, loopId: parseLoopId(requireString(r, "loop_id")), requestId: requireString(r, "request_id") });
+            return { settled: true };
+        }
+        case "authority-reduce": {
+            const request = await readRequestFile(requireOption(options, "request"));
+            if (!request.capabilities || typeof request.capabilities !== "object" || Array.isArray(request.capabilities))
+                throw new LoopError("SCHEMA_INVALID", "Authority reduction requires capability booleans.");
+            return reduceLoopAuthority(workspace, parseLoopId(requireString(request, "loop_id")), request.capabilities, requireString(request, "expected_digest"));
+        }
         case "start": {
             const markdownLanguage = options["markdown-language"];
             return bootstrapLoop({
                 workspace,
+                ...(options["resume-initialization"] ? { resumeInitialization: parseLoopId(options["resume-initialization"]) } : {}),
                 task: requireOption(options, "task"),
+                ...(options.activation === undefined ? {} : { activation: await readActivationRequest(options.activation) }),
                 ...(markdownLanguage === undefined ? {} : { markdownLanguage: parseLanguage(markdownLanguage) }),
             });
         }
         case "resume":
-            return resumeLoop({ workspace, loopId: parseLoopId(requireOption(options, "loop-id")) });
+            return resumeLoop({ workspace, loopId: parseLoopId(requireOption(options, "loop-id")),
+                ...(options.activation === undefined ? {} : { activation: await readActivationRequest(options.activation) }) });
         case "transition": {
             const statusOption = options.status;
             return transitionLoop(workspace, parseLoopId(requireOption(options, "loop-id")), parsePhase(requireOption(options, "to")), statusOption === undefined ? "ACTIVE" : parseStatus(statusOption));
@@ -895,9 +1085,16 @@ async function run(parsed) {
         case "set-markdown-language":
             return setMarkdownLanguage(workspace, parseLoopId(requireOption(options, "loop-id")), parseLanguage(requireOption(options, "language")));
         case "checkpoint":
-            return checkpointLoop(workspace, parseLoopId(requireOption(options, "loop-id")), requireOption(options, "reason"));
+            return checkpointLoop(workspace, parseLoopId(requireOption(options, "loop-id")), requireOption(options, "reason"), options.status);
+        case "closeout":
+            return closeoutLoop(workspace, validateCloseoutRequest(await readRequestFile(requireOption(options, "request"))));
         case "reconcile":
             return reconcileLoop(workspace, parseLoopId(requireOption(options, "loop-id")));
+        case "activity": {
+            const input = await readRequestFile(requireOption(options, "request"));
+            await assertCurrentLoopAuthority(workspace, parseLoopId(input.loopId));
+            return recordActivity({ ...input, workspace });
+        }
         case "status": {
             const loopIdOption = options["loop-id"];
             const displayLanguageOption = options["display-language"];
@@ -915,8 +1112,42 @@ async function run(parsed) {
             return integrateCommand(workspace, requireOption(options, "request"));
         case "dispatch-reconcile":
             return dispatchReconcileCommand(workspace, parseLoopId(requireOption(options, "loop-id")));
+        case "plan-revision": {
+            const request = await readRequestFile(requireOption(options, "request"));
+            return beginPlanRevision({ workspace, loopId: parseLoopId(requireString(request, "loop_id")), revisionId: requireString(request, "revision_id"), gateId: requireString(request, "gate_id"), plan: request.plan });
+        }
+        case "plan-promote":
+            return promotePlanRevision(workspace, parseLoopId(requireOption(options, "loop-id")), requireOption(options, "candidate-digest"));
+        case "review-round": {
+            const request = await readRequestFile(requireOption(options, "request"));
+            const round = options.mode === "session-only" ? createSessionReviewRound(request) : await recordReviewRound({ ...request, workspace });
+            return { round, verdict: evaluateReviewRound(round) };
+        }
+        case "review-subject": {
+            const loopId = parseLoopId(requireOption(options, "loop-id"));
+            if (options.gate === "BATCH")
+                return batchReviewSubject(workspace, loopId, requireOption(options, "bundle-digest"));
+            if (options.gate === "FINAL_DELIVERABLE")
+                return analysisReviewSubject(await assertAnalysisDeliverableCurrent(workspace, loopId));
+            if (options.gate !== "FINAL_INTEGRATED")
+                throw new UsageError("Subject gate must be BATCH, FINAL_INTEGRATED or FINAL_DELIVERABLE.");
+            const h1 = currentHarness(await readCommittedLedger(resolveLayout(workspace, loopId)));
+            const observed = await observeHandoffFreshnessFacts(workspace, loopId);
+            if (observed.kind !== "OBSERVED")
+                throw new LoopError("HARNESS_DRIFT", observed.reason);
+            return finalReviewSubject({ h1, ...observed.facts });
+        }
         case "review-admit":
             return reviewAdmitCommand(workspace, requireOption(options, "request"));
+        case "harness-seal":
+            return sealHarnessCommand(workspace, requireOption(options, "request"));
+        case "evidence-run":
+            return runLoopEvidence(workspace, await readRequestFile(requireOption(options, "request")));
+        case "evidence-verify": {
+            const layout = resolveLayout(workspace, parseLoopId(requireOption(options, "loop-id")));
+            const view = await readCommittedLedger(layout);
+            return { evidence: view.snapshot.task_kind === "IMPLEMENT" ? await verifyRegisteredEvidence(layout, currentHarness(view)) : await verifyAnalysisEvidence(workspace, layout.loopId) };
+        }
         case "finding-update":
             return findingUpdateCommand(workspace, requireOption(options, "request"));
         case "verdict":
@@ -924,7 +1155,7 @@ async function run(parsed) {
         case "finalize":
             return finalizeCommand(workspace, requireOption(options, "request"));
         case "child-loop":
-            return childLoopCommand(workspace, parseLoopId(requireOption(options, "parent-loop-id")), requireOption(options, "reason"), requireOption(options, "task"));
+            return childLoopCommand(workspace, parseLoopId(requireOption(options, "parent-loop-id")), requireOption(options, "reason"), requireOption(options, "task"), options.activation ? await readActivationRequest(options.activation) : undefined);
         default:
             throw new UsageError("Unknown subcommand.", { command });
     }
@@ -932,9 +1163,13 @@ async function run(parsed) {
 export async function main(argv) {
     try {
         const parsed = parseArguments(argv);
+        if (parsed.command === "watch") {
+            await watchLoops({ workspace: requireOption(parsed.options, "workspace"), ...(parsed.options["loop-id"] ? { loopId: parsed.options["loop-id"] } : {}) });
+            return 0;
+        }
         const output = await run(parsed);
         process.stdout.write(`${JSON.stringify(output)}\n`);
-        return 0;
+        return (parsed.command === "evidence-run" && output.result !== "PASS") || (parsed.command === "review-round" && output.verdict?.kind !== "PASS") ? 1 : 0;
     }
     catch (error) {
         const envelope = classifyError(error);

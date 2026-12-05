@@ -21,15 +21,46 @@ export interface ContentManifest {
   digest: Digest;
 }
 
-export interface EvidenceRecord {
+export interface EvidenceProbe {
+  argv: readonly string[];
+  exit_code: number | null;
+  exit_signal: string | null;
+  termination_path: string;
+  stdout: string;
+  stderr: string;
+}
+
+export interface SystemCxxRequest { profile: "system-cxx"; compiler: string; }
+export interface SystemCxxEvidence {
+  profile: "system-cxx";
+  compiler_path: string;
+  compiler_digest: Digest;
+  /** Digest of the profile configuration, not a content hash of all system headers/libraries. */
+  profile_digest: Digest;
+  read_only_roots: readonly string[];
+  probes: readonly (EvidenceProbe & { stage: "VERSION" | "COMPILE" | "RUN" })[];
+}
+
+export interface CommandEvidenceRecord {
+  kind: "COMMAND";
+  scope: "SOURCE_STATIC" | "UNIT" | "REPLAY" | "SIMULATION" | "SIL";
+  authorization_digest?: Digest;
+  task_scope_digest?: Digest;
+  snapshot_digest?: Digest;
+  isolation?: "LINUX_BWRAP_READ_ONLY";
+  artifact_import_error?: string;
+  version_probe?: EvidenceProbe;
+  toolchain?: SystemCxxEvidence;
+  validation_environment?: import("./validation-environment.js").ValidationReadinessReceipt;
+  failure_stage?: "VERSION_PROBE" | "TOOLCHAIN_PREFLIGHT" | "ENVIRONMENT_PREFLIGHT" | "ISOLATION_SETUP" | "COMMAND" | "OUTPUT_IMPORT";
   schema_version: 1;
   evidence_id: string;
   loop_id: LoopId;
   work_item_id: string;
   attempt: number;
   actor_role: string;
-  h1_digest: Digest;
-  wave_input_digest: Digest;
+  h1_digest?: Digest;
+  wave_input_digest?: Digest;
   output_tree_digest: Digest;
   argv: readonly string[];
   executable_path: string;
@@ -53,6 +84,26 @@ export interface EvidenceRecord {
   artifact_manifest_digest: Digest;
   result: "PASS" | "FAIL" | "PRE_EXISTING" | "NOT_RUN";
 }
+
+export interface ObservationEvidenceRecord {
+  schema_version: 1;
+  kind: "OBSERVATION";
+  scope: "SOURCE_STATIC";
+  evidence_id: string;
+  loop_id: LoopId;
+  work_item_id: string;
+  attempt: number;
+  actor_role: string;
+  authorization_digest: Digest;
+  task_scope_digest: Digest;
+  snapshot_digest: Digest;
+  output_tree_digest: Digest;
+  observed_at: string;
+  observation: { method: "SOURCE_SNAPSHOT"; summary: string; source_paths: readonly string[] };
+  artifact_manifest_digest: Digest;
+  result: "OBSERVED";
+}
+export type EvidenceRecord = CommandEvidenceRecord | ObservationEvidenceRecord;
 
 export interface GateRequirement {
   gate_id: string;

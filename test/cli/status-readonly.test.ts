@@ -1,3 +1,4 @@
+import { withActivation } from "../helpers/activation-fixture.js";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
@@ -26,7 +27,7 @@ function childEnvironment(): NodeJS.ProcessEnv {
 
 function runDist(bin: string, args: readonly string[]): Promise<DistResult> {
   return new Promise((resolvePromise) => {
-    const child = spawn(process.execPath, [join(repositoryRoot, "dist", "cli", `${bin}.js`), ...args], {
+    const child = spawn(process.execPath, [join(process.env.PAI_TEST_CLI_ROOT ?? join(repositoryRoot, "dist"), "cli", `${bin}.js`), ...withActivation(args)], {
       cwd: repositoryRoot,
       env: childEnvironment(),
       stdio: ["ignore", "pipe", "pipe"],
@@ -42,7 +43,7 @@ function runDist(bin: string, args: readonly string[]): Promise<DistResult> {
 }
 
 async function workspace(t: { after(fn: () => unknown): void }): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "pi-status-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-status-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }

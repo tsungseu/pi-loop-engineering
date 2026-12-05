@@ -1,4 +1,4 @@
-# PI Loop Engineering — {{loop_id}}
+# Loop Engineering — {{loop_id}}
 
 - 阶段：`{{phase}}`
 - 状态：`{{status}}`

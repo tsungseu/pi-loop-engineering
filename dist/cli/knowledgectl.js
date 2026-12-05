@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { LoopError } from "../contracts/domain.js";
-import { buildProposal, collectKnowledgeSources, defaultProposalReview, markProposalApplied, transitionProposal, } from "../core/knowledge.js";
+import { collectKnowledgeSources, markProposalApplied, transitionProposal, proposeFromRequest, } from "../core/knowledge.js";
 import { parseLoopId } from "../core/paths.js";
+import { prepareKnowledgeCandidate, recordKnowledgeReview, adoptProjectKnowledge, retrieveProjectKnowledge } from "../core/project-knowledge.js";
 class UsageError extends Error {
     details;
     constructor(message, details = {}) {
@@ -61,7 +62,7 @@ function parseArguments(argv) {
     if (argv.length === 0)
         throw new UsageError("A subcommand is required.");
     const [command, ...rest] = argv;
-    if (command !== "propose" && command !== "transition" && command !== "mark-applied") {
+    if (!["propose", "transition", "mark-applied", "candidate", "record-review", "adopt", "retrieve"].includes(command)) {
         throw new UsageError("Unknown subcommand.", { command });
     }
     const options = {};
@@ -87,13 +88,21 @@ function parseArguments(argv) {
         }
         index += 1;
     }
-    if (command === "propose") {
+    if (["candidate", "record-review", "adopt", "retrieve"].includes(command)) {
+        const allowed = command === "record-review" ? ["workspace", "request", "candidate-digest"] : ["workspace", "request"];
+        for (const key of allowed)
+            if (options[key] === undefined)
+                throw new UsageError("Missing required option.", { option: key });
+        if (loopIds.length || Object.keys(options).some(key => !allowed.includes(key)))
+            throw new UsageError("Unknown knowledge command option.");
+    }
+    else if (command === "propose") {
         if (options.workspace === undefined)
             throw new UsageError("Missing required option.", { option: "workspace" });
         if (loopIds.length === 0)
             throw new UsageError("Missing required option.", { option: "loop-id" });
         for (const key of Object.keys(options)) {
-            if (key !== "workspace" && key !== "markdown-language") {
+            if (key !== "workspace" && key !== "markdown-language" && key !== "request") {
                 throw new UsageError("Unknown option.", { command, option: key });
             }
         }
@@ -124,7 +133,7 @@ function parseArguments(argv) {
         if (loopIds.length > 0)
             throw new UsageError("Unknown option.", { command, option: "loop-id" });
     }
-    return { command, options, loopIds };
+    return { command: command, options, loopIds };
 }
 function requireOption(options, key) {
     const value = options[key];
@@ -198,26 +207,26 @@ async function loadReview(path) {
 async function run(parsed) {
     const { command, options, loopIds } = parsed;
     switch (command) {
+        case "candidate":
+            return prepareKnowledgeCandidate(requireOption(options, "workspace"), JSON.parse(await readFile(requireOption(options, "request"), "utf8")));
+        case "record-review":
+            return recordKnowledgeReview(requireOption(options, "workspace"), requireOption(options, "candidate-digest"), JSON.parse(await readFile(requireOption(options, "request"), "utf8")));
+        case "adopt":
+            return adoptProjectKnowledge(requireOption(options, "workspace"), JSON.parse(await readFile(requireOption(options, "request"), "utf8")));
+        case "retrieve":
+            return retrieveProjectKnowledge(requireOption(options, "workspace"), JSON.parse(await readFile(requireOption(options, "request"), "utf8")));
         case "propose": {
             const workspace = requireOption(options, "workspace");
             const parsedLoopIds = loopIds.map((value) => parseLoopId(value));
             const observations = await collectKnowledgeSources({ workspace, loopIds: parsedLoopIds });
-            const defaults = defaultProposalReview();
+            if (options.request === undefined)
+                throw new UsageError("v0.4.0 propose requires --request with real lesson content and authorization; no placeholder proposal was written.");
+            const request = JSON.parse(await readFile(options.request, "utf8"));
+            if (!request || typeof request !== "object" || Array.isArray(request) || !request.content)
+                throw new UsageError("Knowledge request requires content, the original prompt, and optional review fields.");
             const language = options["markdown-language"];
-            return buildProposal({
-                workspace,
-                observations,
-                proposal_type: "PROJECT_KNOWLEDGE",
-                ...(language === undefined ? {} : { markdown_language: language }),
-                privacy_review: defaults.privacy_review,
-                expected_benefit: defaults.expected_benefit,
-                safety_impact: defaults.safety_impact,
-                offline_evaluation: defaults.offline_evaluation,
-                canary: defaults.canary,
-                rollback: defaults.rollback,
-                review_date: defaults.review_date,
-                ...(defaults.counterexamples === undefined ? {} : { counterexamples: defaults.counterexamples }),
-            });
+            return proposeFromRequest(workspace, { ...request, loop_ids: observations.map((source) => source.loop_id),
+                ...(language === undefined ? {} : { markdown_language: language }) });
         }
         case "transition": {
             return transitionProposal({

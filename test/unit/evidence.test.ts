@@ -14,7 +14,7 @@ import {
 const digest = (character: string): Digest => character.repeat(64) as Digest;
 
 test("evidence preserves non-UTF8 stdout and binds every execution input", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pi-evidence-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-evidence-"));
   const evidenceDirectory = join(root, "evidence");
   t.after(() => rm(root, { recursive: true, force: true }));
   const identity = {
@@ -102,9 +102,9 @@ test("evidence preserves non-UTF8 stdout and binds every execution input", async
 });
 
 test("evidence environment binding is allowlisted, redacted, and value-sensitive", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pi-evidence-env-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-evidence-env-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const variable = "PI_LOOP_TEST_CREDENTIAL";
+  const variable = "PAI_LOOP_TEST_CREDENTIAL";
   const previous = process.env[variable];
   t.after(() => {
     if (previous === undefined) delete process.env[variable];
@@ -139,7 +139,7 @@ test("evidence environment binding is allowlisted, redacted, and value-sensitive
 });
 
 test("evidence records an exit signal in its contract field", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pi-evidence-signal-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-evidence-signal-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const record = await runEvidenceCommand({
     loopId: "loop-001" as LoopId,
@@ -166,10 +166,10 @@ test("evidence records an exit signal in its contract field", async (t) => {
   assert.equal("exit_signal" in record.tool_versions, false);
 });
 
-test("evidence rejects and terminates stdout beyond its explicit byte limit", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pi-evidence-overflow-"));
+test("evidence records failure and terminates stdout beyond its explicit byte limit", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pai-evidence-overflow-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  await assert.rejects(runEvidenceCommand({
+  const record = await runEvidenceCommand({
     loopId: "loop-001" as LoopId,
     workItemId: "work-overflow",
     attempt: 1,
@@ -187,11 +187,14 @@ test("evidence rejects and terminates stdout beyond its explicit byte limit", as
     maxStderrBytes: 1_024,
     evidenceDirectory: join(root, "evidence"),
     declaredArtifacts: [],
-  }), /stdout.*limit|limit.*stdout/iu);
+  });
+  assert.equal(record.result, "FAIL");
+  assert.match(record.termination_path, /STDOUT_LIMIT/u);
+  assert.equal((await readFile(record.stdout_path)).length <= 1024, true);
 });
 
 test("evidence relative directory resolves against the sandboxed cwd", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pi-evidence-rel-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-evidence-rel-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const record = await runEvidenceCommand({
     loopId: "loop-001" as LoopId,

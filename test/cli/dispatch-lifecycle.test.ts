@@ -1,3 +1,7 @@
+import { completeFixtureWorker } from "../helpers/dispatch-process.js";
+import { recordFixtureReview, ensureFixtureAuthority } from "../helpers/real-evidence.js";
+import { batchReviewSubject } from "../../src/core/dispatch.js";
+import { reviewedFixtureH1, reviewedFixtureIntegration } from "../helpers/real-evidence.js";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -45,7 +49,7 @@ function childEnvironment(): NodeJS.ProcessEnv {
 
 function runDist(args: readonly string[]): Promise<DistResult> {
   return new Promise((resolvePromise) => {
-    const child = spawn(process.execPath, [join(repositoryRoot, "dist", "cli", "loopctl.js"), ...args], {
+    const child = spawn(process.execPath, [join(process.env.PAI_TEST_CLI_ROOT ?? join(repositoryRoot, "dist"), "cli", "loopctl.js"), ...args], {
       cwd: repositoryRoot,
       env: childEnvironment(),
       stdio: ["ignore", "pipe", "pipe"],
@@ -67,13 +71,13 @@ async function prepareLoopWorkspace(): Promise<{
   waveDigest: Digest;
   cleanup: () => Promise<void>;
 }> {
-  const root = await mkdtemp(join(tmpdir(), "pi-dispatch-cli-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-dispatch-cli-"));
   await execFileAsync("git", ["init", root], { env: childEnvironment() });
   await mkdir(join(root, "src"), { recursive: true });
   await writeFile(join(root, "src", "target.ts"), "export const target = 1;\n", "utf8");
   await execFileAsync("git", ["-C", root, "add", "."], { env: childEnvironment() });
   await execFileAsync("git", [
-    "-C", root, "-c", "user.name=PI Tests", "-c", "user.email=pi@example.invalid",
+    "-C", root, "-c", "user.name=PAI Tests", "-c", "user.email=pai@example.invalid",
     "commit", "-m", "seed",
   ], { env: childEnvironment() });
   const { stdout } = await execFileAsync("git", ["-C", root, "rev-parse", "HEAD"], { env: childEnvironment() });
@@ -81,6 +85,7 @@ async function prepareLoopWorkspace(): Promise<{
 
   const loopId = parseLoopId("loop-cli-dispatch");
   const layout = resolveLayout(root, loopId);
+  await ensureFixtureAuthority(root, loopId);
   const ledger = await openLedger(layout);
   for (const phase of ["ORIENTING", "CONTRACTED", "PLANNED", "HARNESSING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
@@ -99,7 +104,8 @@ async function prepareLoopWorkspace(): Promise<{
   };
   const wave: WaveInput = { ...waveContent, digest: sha256Hex(canonicalJsonBytes(waveContent)) };
   await atomicWriteJson(join(layout.harnessRoot, "wave-inputs", "wave-cli.json"), wave);
-  const h1 = await sealH1({
+  await ledger.transact("WAVE_INPUT", await ledger.cursor(), async () => wave);
+  const h1 = await reviewedFixtureH1(root, {
     loopId,
     objective: "Edit the target module.",
     acceptance: ["Target compiles."],
@@ -125,7 +131,6 @@ async function prepareLoopWorkspace(): Promise<{
     budgets: { attempts: 3, reviews: 2, transitions: 20 },
     stopRules: ["Stop on drift."],
     resultSchemas: ["agent-result"],
-    planReview: "PASSED",
   }, ledger);
   await atomicWriteJson(join(layout.harnessRoot, `h1-execution-r${String(h1.revision).padStart(3, "0")}.json`), h1);
   await ledger.transition("IMPLEMENTING", "ACTIVE", await ledger.cursor());
@@ -143,7 +148,7 @@ test("dispatch lifecycle reserves, accepts, integrates, and reconciles through l
   t.after(prepared.cleanup);
   const { root, loopId, h1Digest, waveDigest } = prepared;
   // Keep CLI request files outside the Git Worktree so they are not observed as undeclared writes.
-  const requests = await mkdtemp(join(tmpdir(), "pi-dispatch-cli-req-"));
+  const requests = await mkdtemp(join(tmpdir(), "pai-dispatch-cli-req-"));
   t.after(() => rm(requests, { recursive: true, force: true }));
 
   const reservePath = join(requests, "reserve.json");
@@ -199,15 +204,18 @@ test("dispatch lifecycle reserves, accepts, integrates, and reconciles through l
     observed_write_set: ["src/target.ts"],
   }), "utf8");
 
+  await completeFixtureWorker(root, { ...request, loop_id: loopId });
   const accepted = await runDist(["dispatch-accept", "--workspace", root, "--request", acceptPath]);
   assert.equal(accepted.exitCode, 0, accepted.stderr);
   const bundle = JSON.parse(accepted.stdout) as { bundle: { digest: string } };
   assert.match(bundle.bundle.digest, /^[0-9a-f]{64}$/u);
 
+  await recordFixtureReview({ workspace: root, loopId, gateId: "batch-fixture", gate: "BATCH", subject: await batchReviewSubject(root, loopId, bundle.bundle.digest as Digest), implementerActors: ["worker"] });
   const integratePath = join(requests, "integrate.json");
   await writeFile(integratePath, JSON.stringify({
     loop_id: loopId,
     bundle_digest: bundle.bundle.digest,
+    review_gate_id: "batch-fixture",
   }), "utf8");
   const integrated = await runDist(["integrate", "--workspace", root, "--request", integratePath]);
   assert.equal(integrated.exitCode, 0, integrated.stderr);

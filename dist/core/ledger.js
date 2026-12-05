@@ -1,13 +1,23 @@
+import { assertControlPath, hasAuthorityFence, withAuthorityCommit, checkAuthority, withProjectAuthorityFence } from "./authority-fence.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, readdir, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LoopError, sha256Hex, } from "../contracts/domain.js";
-import { appendJsonLine, assertEnglishMachineStrings, atomicWriteJson, canonicalJsonBytes, } from "./atomic-json.js";
+import { appendJsonLine, assertEnglishMachineStrings, atomicWriteJson, atomicWriteFile, canonicalJsonBytes, } from "./atomic-json.js";
 import { acquireLock } from "./lock.js";
+import { assertDedicatedPath } from "./paths.js";
+import { renderLoopMarkdown } from "./markdown.js";
 import { validateSchema } from "./schema.js";
+import { validatePlanRevisionPromotion } from "./plan-revision.js";
 export const GENESIS_DIGEST = "0".repeat(64);
 const TRANSACTION_SCHEMAS = {
+    AUTHORIZATION: "loop-authorization",
+    SOURCE_SNAPSHOT: "source-snapshot",
+    ANALYSIS_DELIVERABLE: "analysis-deliverable",
+    ANALYSIS_WORKFLOW: "analysis-workflow",
+    ANALYSIS_VALIDATION: "analysis-validation",
+    PLAN_REVISION: "plan-revision",
     BOOTSTRAP: "harness",
     HARNESS: "harness",
     WAVE_INPUT: "wave-input",
@@ -49,6 +59,7 @@ function stateOf(snapshot) {
         schema_version: 2,
         loop_id: snapshot.loop_id,
         parent_loop_id: snapshot.parent_loop_id,
+        task_kind: snapshot.task_kind,
         phase: snapshot.phase,
         status: snapshot.status,
         markdown_language: snapshot.markdown_language,
@@ -69,6 +80,7 @@ function initialSnapshot(loopId) {
         schema_version: 2,
         loop_id: loopId,
         parent_loop_id: null,
+        task_kind: "IMPLEMENT",
         phase: "NEW",
         status: "ACTIVE",
         markdown_language: "en-US",
@@ -287,6 +299,127 @@ async function readEnvelope(layout, transaction) {
     }
     return envelope;
 }
+// A child Bootstrap commits its initial parent/language. Reconstruct these two
+// genesis fields from that hash-verified envelope, then verify the Intent/base digest.
+async function initialLedgerSnapshot(layout, transactions) {
+    const first = transactions.find(item => item.kind === "BOOTSTRAP" && item.commit !== undefined);
+    const initial = await initializationSnapshot(layout);
+    if (first?.kind !== "BOOTSTRAP" || first.commit === undefined)
+        return initial;
+    const envelope = await readEnvelope(layout, first);
+    return { ...initial, parent_loop_id: envelope.state.parent_loop_id, markdown_language: envelope.state.markdown_language, task_kind: envelope.state.task_kind };
+}
+async function initializationSnapshot(layout) {
+    const initial = initialSnapshot(layout.loopId);
+    const { readInitialization } = await import("./initialization.js");
+    try {
+        const genesis = await readInitialization(layout.workspaceRoot, layout.loopId);
+        return { ...initial, parent_loop_id: genesis.parent_loop_id, markdown_language: genesis.markdown_language, task_kind: genesis.task_kind };
+    }
+    catch (error) {
+        if (errorCode(error) === "ENOENT")
+            return initial;
+        throw error;
+    }
+}
+/** Validate persisted state without creating, repairing, or acquiring write locks. */
+export async function readCommittedLedger(layout, options = {}) {
+    const snapshot = options.allowStaleSnapshot ? null : await readSnapshot(layout.loopJson);
+    const events = await readEvents(layout.eventsJsonl);
+    assertEventLoop(events, layout.loopId);
+    const parsed = parseTransactions(events);
+    const byId = new Map(parsed.map((transaction) => [transaction.transactionId, transaction]));
+    const envelopes = new Map();
+    const transactions = [];
+    let rebuilt = await initialLedgerSnapshot(layout, parsed);
+    for (const event of events) {
+        const transaction = byId.get(event.payload.kind);
+        if (event.type.endsWith("_INTENT")) {
+            const expected = sha256Hex(canonicalJsonBytes({
+                transaction_id: transaction.transactionId,
+                kind: transaction.kind,
+                expected_sequence: rebuilt.last_event_sequence,
+                expected_event_hash: rebuilt.last_event_hash,
+                expected_snapshot_digest: snapshotDigest(rebuilt),
+            }));
+            if (expected !== event.payload.data_digest)
+                throw new LoopError("RECONCILE_REQUIRED", "The Intent cursor is invalid.");
+            if (transaction.commit !== undefined) {
+                const envelope = await readEnvelope(layout, transaction);
+                if (envelope.base_snapshot_digest !== snapshotDigest(rebuilt))
+                    throw new LoopError("RECONCILE_REQUIRED", "The committed artifact has a stale base.");
+                envelopes.set(transaction.transactionId, envelope);
+            }
+            rebuilt = snapshotFromState(stateOf(rebuilt), event.sequence, event.hash);
+        }
+        else {
+            const envelope = envelopes.get(transaction.transactionId);
+            rebuilt = snapshotFromState(envelope.state, event.sequence, event.hash);
+            transactions.push({ kind: transaction.kind, transactionId: transaction.transactionId, artifact: envelope.artifact });
+        }
+    }
+    if (!options.allowStaleSnapshot && (snapshotDigest(snapshot) !== snapshotDigest(rebuilt)
+        || snapshotDigest(await readSnapshot(layout.loopJson)) !== snapshotDigest(snapshot)
+        || eventHead(await readEvents(layout.eventsJsonl)).hash !== snapshot.last_event_hash)) {
+        throw new LoopError("RECONCILE_REQUIRED", "Persisted state differs from the verified ledger or changed during observation.");
+    }
+    const verified = options.allowStaleSnapshot ? rebuilt : snapshot;
+    return { snapshot: verified, cursor: cursorFor(verified), transactions };
+}
+/** Facts visible at one committed cursor; never read mutable public sidecars. */
+export function checkpointFacts(view) {
+    const evidence = view.transactions.filter(entry => entry.kind === "EVIDENCE").map(entry => entry.artifact.evidence_id);
+    const completed = new Set();
+    const workflow = view.transactions.filter(entry => entry.kind === "ANALYSIS_WORKFLOW").at(-1)?.artifact;
+    if (view.snapshot.task_kind !== "IMPLEMENT") {
+        for (const item of workflow?.items ?? []) {
+            const latest = workflow.attempts.filter(attempt => attempt.work_item_id === item.id && attempt.stage === "VERIFY").at(-1);
+            if (latest?.status === "COMPLETED" && (latest.result?.payload?.verdict === "VERIFIED" || latest.result?.payload?.verdict === "ADJUDICATED"))
+                completed.add(item.id);
+        }
+    }
+    else {
+        for (const entry of view.transactions.filter(item => item.kind === "INTEGRATION")) {
+            const bundle = entry.artifact;
+            const result = view.transactions.filter(item => item.kind === "AGENT_RESULT").map(item => item.artifact).find(item => item.digest === bundle.result_digest);
+            const request = view.transactions.filter(item => item.kind === "DISPATCH").map(item => item.artifact).find(item => item.digest === bundle.request_digest);
+            if (result?.status === "COMPLETED" && request && result.request_id === request.request_id && result.work_item_id === request.work_item_id
+                && result.wave_input_digest === request.wave_input_digest && result.h1_digest === request.h1_digest)
+                completed.add(result.work_item_id);
+        }
+    }
+    const lastDigest = (kind) => view.transactions.filter(entry => entry.kind === kind).at(-1)?.artifact?.digest ?? null;
+    return { completed_work_item_ids: [...completed].sort(), evidence_ids: [...new Set(evidence)].sort(),
+        analysis_context: view.snapshot.task_kind === "IMPLEMENT" ? null : {
+            snapshot_digest: lastDigest("SOURCE_SNAPSHOT"), workflow_digest: workflow ? sha256Hex(canonicalJsonBytes(workflow)) : null,
+            deliverable_digest: lastDigest("ANALYSIS_DELIVERABLE"),
+        } };
+}
+export function nextCommittedCheckpointSequence(view) {
+    return Math.max(0, ...view.transactions.filter(entry => entry.kind === "CHECKPOINT").map(entry => entry.artifact.sequence)) + 1;
+}
+async function assertCheckpointPublication(layout, checkpoint) {
+    const path = join(layout.checkpointsRoot, `${checkpoint.sequence}.json`);
+    await assertControlPath(layout.workspaceRoot, layout.loopId, path);
+    try {
+        const bytes = await readFile(path);
+        if (!bytes.equals(Buffer.from(canonicalJsonBytes(checkpoint))))
+            throw new LoopError("RECONCILE_REQUIRED", "Checkpoint publication conflicts with committed contents; preserve and inspect the existing file.", { path });
+        return true;
+    }
+    catch (error) {
+        if (errorCode(error) === "ENOENT")
+            return false;
+        throw error;
+    }
+}
+async function publishCommittedCheckpoint(layout, checkpoint, fault) {
+    if (await assertCheckpointPublication(layout, checkpoint))
+        return;
+    await fault?.("before-checkpoint-publication");
+    await atomicWriteJson(join(layout.checkpointsRoot, `${checkpoint.sequence}.json`), checkpoint);
+    await fault?.("after-checkpoint-publication");
+}
 async function writeAll(handle, data) {
     let offset = 0;
     while (offset < data.byteLength) {
@@ -339,6 +472,11 @@ function transitionError(message, snapshot, to, status) {
     });
 }
 function nextTransitionState(snapshot, workflow, to, status) {
+    const analysisEdges = { NEW: ["ORIENTING"], ORIENTING: ["CONTRACTED"], CONTRACTED: ["ANALYZING"], ANALYZING: ["REVIEWING"], REVIEWING: ["ANALYZING", "FINALIZING"], FINALIZING: ["HANDOFF_READY"] };
+    if (to !== "CANCELLED" && to !== snapshot.phase && snapshot.task_kind !== "IMPLEMENT" && !analysisEdges[snapshot.phase]?.includes(to))
+        throw transitionError("Analysis tasks require their task-specific workflow edge.", snapshot, to, status);
+    if (snapshot.task_kind === "IMPLEMENT" && to === "ANALYZING")
+        throw transitionError("IMPLEMENT tasks cannot enter the analysis workflow.", snapshot, to, status);
     if (snapshot.status === "NON_CONVERGENT") {
         throw new LoopError("NON_CONVERGENT", "A non-convergent Loop cannot resume; create a Child Loop.", {
             phase: snapshot.phase,
@@ -445,7 +583,7 @@ class FileLoopLedger {
         }
         return cursorFor(snapshot);
     }
-    async #transact(kind, schema, expected, writeArtifact, nextState) {
+    async #transactLocked(kind, schema, expected, writeArtifact, nextState, beforeIntent) {
         const lease = await this.#lease();
         try {
             const snapshot = await this.snapshot();
@@ -459,6 +597,18 @@ class FileLoopLedger {
                     actual_sequence: head.sequence,
                 });
             }
+            const committed = parseTransactions(events).filter(item => item.commit !== undefined);
+            if (kind === "BOOTSTRAP") {
+                const { readInitialization } = await import("./initialization.js");
+                const genesis = await readInitialization(this.layout.workspaceRoot, this.layout.loopId).catch(() => { throw new LoopError("AUTHORIZATION_REQUIRED", "A verifiable initialization genesis is required."); });
+                const { resolveActivation } = await import("./activation.js");
+                const activation = await resolveActivation(this.layout.workspaceRoot, genesis.original_request);
+                if (!activation.persistent || activation.operation !== "START" || activation.needs_clarification || activation.task_kind !== genesis.task_kind)
+                    throw new LoopError("AUTHORIZATION_REQUIRED", "Original initialization authority is no longer valid.");
+                if (committed.length || snapshot.phase !== "NEW" || snapshot.status !== "ACTIVE" || snapshot.parent_loop_id !== genesis.parent_loop_id || snapshot.markdown_language !== genesis.markdown_language || snapshot.task_kind !== genesis.task_kind)
+                    throw new LoopError("AUTHORIZATION_REQUIRED", "Bootstrap is a one-time initialization operation.");
+            }
+            await beforeIntent?.();
             const transactionId = randomUUID();
             const intentDigest = sha256Hex(canonicalJsonBytes({
                 transaction_id: transactionId,
@@ -475,6 +625,8 @@ class FileLoopLedger {
             const artifact = await writeArtifact(transactionId);
             validateSchema(schema, artifact);
             assertArtifactLoop(artifact, this.layout.loopId, "SCHEMA_INVALID");
+            if (kind === "HANDOFF" && isRecord(artifact) && (artifact.task_kind ?? "IMPLEMENT") !== snapshot.task_kind)
+                throw new LoopError("SCHEMA_INVALID", "Handoff task kind differs from the Loop.");
             assertEnglishMachineStrings(artifact);
             const envelopeState = nextState ?? stateOf(snapshot);
             if (kind === "HANDOFF" && isRecord(artifact) && typeof artifact.digest === "string") {
@@ -503,6 +655,11 @@ class FileLoopLedger {
             await this.#fault?.("before-snapshot-replace");
             await lease.runExclusive(async () => atomicWriteJson(this.layout.loopJson, committedSnapshot));
             await this.#fault?.("after-snapshot-replace");
+            if (kind === "CHECKPOINT")
+                await lease.runExclusive(() => publishCommittedCheckpoint(this.layout, artifact, this.#fault));
+            if (kind === "TRANSITION" && committedSnapshot.phase === "CANCELLED") {
+                await lease.runExclusive(() => restoreCommittedPublicProjections(this.layout, this.#fault));
+            }
             return {
                 transactionId,
                 kind: kind,
@@ -516,8 +673,87 @@ class FileLoopLedger {
             await lease.release();
         }
     }
+    async #transact(kind, schema, expected, writeArtifact, nextState, beforeIntent) {
+        const action = () => this.#transactLocked(kind, schema, expected, writeArtifact, nextState, beforeIntent);
+        if (kind === "BOOTSTRAP")
+            return withProjectAuthorityFence(this.layout.workspaceRoot, action);
+        if (kind === "AUTHORIZATION")
+            throw new LoopError("AUTHORIZATION_REQUIRED", "Use commitAuthorization with a preconstructed authorization value.");
+        const requirement = { implementation: ["HARNESS", "DISPATCH", "AGENT_RESULT", "AGENT_BUNDLE", "INTEGRATION", "PLAN_REVISION"].includes(kind) };
+        if (hasAuthorityFence(this.layout.workspaceRoot)) {
+            await checkAuthority(this.layout.workspaceRoot, this.layout.loopId, requirement);
+            return action();
+        }
+        return withAuthorityCommit(this.layout.workspaceRoot, this.layout.loopId, requirement, action);
+    }
     async transact(kind, expected, writeArtifact) {
+        if (kind === "PLAN_REVISION")
+            throw new LoopError("AUTHORIZATION_REQUIRED", "Plan revisions require the guarded promotion method.");
+        if (kind === "CHECKPOINT")
+            throw new LoopError("AUTHORIZATION_REQUIRED", "Use commitCheckpoint with a preconstructed checkpoint value.");
         return this.#transact(kind, TRANSACTION_SCHEMAS[kind], expected, writeArtifact);
+    }
+    async commitCheckpoint(expected, proposed) {
+        const checkpoint = validateSchema("checkpoint", JSON.parse(Buffer.from(canonicalJsonBytes(proposed)).toString("utf8")));
+        assertArtifactLoop(checkpoint, this.layout.loopId, "SCHEMA_INVALID");
+        const { digest, ...content } = checkpoint;
+        if (digest !== sha256Hex(canonicalJsonBytes(content)) || !checkpoint.resume_entry.trim())
+            throw new LoopError("SCHEMA_INVALID", "Checkpoint digest or resume entry is invalid.");
+        assertEnglishMachineStrings(checkpoint);
+        const preflight = async () => {
+            const view = await readCommittedLedger(this.layout);
+            if (!cursorsEqual(view.cursor, expected))
+                throw new LoopError("CAS_MISMATCH", "The checkpoint cursor changed.");
+            if (checkpoint.phase !== view.snapshot.phase || ["COMPLETE", "CANCELLED"].includes(checkpoint.status)
+                || checkpoint.status !== view.snapshot.status && !["PAUSED", "BLOCKED", "NON_CONVERGENT"].includes(checkpoint.status)
+                || checkpoint.sequence !== nextCommittedCheckpointSequence(view))
+                throw new LoopError("INVALID_TRANSITION", "Checkpoint must preserve the current phase and use the next committed sequence.");
+            const facts = checkpointFacts(view);
+            if (checkpoint.evidence_ids.some(id => !facts.evidence_ids.includes(id)) || checkpoint.completed_work_item_ids.some(id => !facts.completed_work_item_ids.includes(id)))
+                throw new LoopError("SCHEMA_INVALID", "Checkpoint references facts not committed at its cursor.");
+            if (view.snapshot.task_kind !== "IMPLEMENT" && (!checkpoint.analysis_context || !Buffer.from(canonicalJsonBytes(checkpoint.analysis_context)).equals(Buffer.from(canonicalJsonBytes(facts.analysis_context))))
+                || view.snapshot.task_kind === "IMPLEMENT" && checkpoint.analysis_context != null)
+                throw new LoopError("SCHEMA_INVALID", "Checkpoint analysis context differs from its committed boundary.");
+            const next = checkpoint.status === view.snapshot.status ? stateOf(view.snapshot) : nextTransitionState(view.snapshot, this.#workflow, checkpoint.phase, checkpoint.status);
+            await assertCheckpointPublication(this.layout, checkpoint);
+            return next;
+        };
+        await preflight();
+        return withAuthorityCommit(this.layout.workspaceRoot, this.layout.loopId, {}, async () => {
+            const next = await preflight();
+            return this.#transactLocked("CHECKPOINT", "checkpoint", expected, async () => checkpoint, next, async () => {
+                await checkAuthority(this.layout.workspaceRoot, this.layout.loopId);
+                await preflight();
+            });
+        });
+    }
+    async commitAuthorization(expected, proposed) {
+        // Copy and validate data before entering commit; never execute a caller callback.
+        const grant = validateSchema("loop-authorization", JSON.parse(JSON.stringify(proposed)));
+        return withProjectAuthorityFence(this.layout.workspaceRoot, () => this.#transactLocked("AUTHORIZATION", "loop-authorization", expected, async () => grant, undefined, async () => {
+            const view = await readCommittedLedger(this.layout);
+            const { repositoryIdentity, verifyDigest } = await import("./activation.js");
+            verifyDigest(grant);
+            const identity = await repositoryIdentity(this.layout.workspaceRoot);
+            if (grant.loop_id !== this.layout.loopId || grant.repository_id !== identity.repositoryId || grant.repository_root !== identity.repositoryRoot || grant.task_kind !== view.snapshot.task_kind)
+                throw new LoopError("AUTHORIZATION_REQUIRED", "Authorization identity differs from this Loop.");
+            const priorRecord = view.transactions.filter(item => item.kind === "AUTHORIZATION").at(-1);
+            if (priorRecord) {
+                const prior = verifyDigest(validateSchema("loop-authorization", priorRecord.artifact));
+                if (grant.authority_revision !== prior.authority_revision + 1 || ["loop_id", "task_kind", "repository_id", "repository_root", "task_scope_digest", "source", "source_policy_digest"].some(key => grant[key] !== prior[key]) || Object.keys(grant.capabilities).some(key => grant.capabilities[key] && !prior.capabilities[key]))
+                    throw new LoopError("AUTHORIZATION_REQUIRED", "Existing authority can only be reduced with continuous revision and unchanged identity/scope.");
+            }
+            else {
+                const { readInitialization } = await import("./initialization.js");
+                const genesis = await readInitialization(this.layout.workspaceRoot, this.layout.loopId).catch(() => { throw new LoopError("AUTHORIZATION_REQUIRED", "A verifiable initialization genesis is required."); });
+                const { resolveActivation } = await import("./activation.js");
+                const activation = await resolveActivation(this.layout.workspaceRoot, genesis.original_request);
+                if (!activation.persistent || activation.operation !== "START" || activation.needs_clarification || activation.task_kind !== genesis.task_kind)
+                    throw new LoopError("AUTHORIZATION_REQUIRED", "Original initialization authority is no longer valid.");
+                if (grant.source !== activation.authorization_basis || Object.keys(grant.capabilities).some(key => grant.capabilities[key] !== activation.capabilities[key]) || grant.authority_revision !== 1 || view.snapshot.phase !== "NEW" || view.snapshot.status !== "ACTIVE" || view.transactions.length !== 1 || view.transactions[0]?.kind !== "BOOTSTRAP" || grant.task_scope_digest !== genesis.task_scope_digest || grant.request_digest !== genesis.request_digest)
+                    throw new LoopError("AUTHORIZATION_REQUIRED", "Initial authority requires its exact initialization window and original scope.");
+            }
+        }));
     }
     async #committedEnvelopes(kind) {
         const events = await readEvents(this.layout.eventsJsonl);
@@ -558,6 +794,18 @@ class FileLoopLedger {
         const committed = await this.#transact("TRANSITION", "loop", expected, async () => artifact, nextState);
         return committed.snapshot;
     }
+    async transitionPlanRevision(candidateDigest, expected) {
+        const snapshot = await this.snapshot();
+        if (!cursorsEqual(cursorFor(snapshot), expected))
+            throw new LoopError("CAS_MISMATCH", "The revision cursor changed.");
+        if (snapshot.status !== "PAUSED" || ["HANDOFF_READY", "CANCELLED"].includes(snapshot.phase) || snapshot.current_harness_digest === null)
+            throw new LoopError("AUTHORIZATION_REQUIRED", "Only an open paused Loop with a sealed Harness can promote a plan revision.");
+        const nextState = { ...stateOf(snapshot), phase: "PLANNED", status: "ACTIVE", current_harness_digest: null, handoff_digest: null };
+        let receipt;
+        return this.#transact("PLAN_REVISION", "plan-revision", expected, async () => receipt, nextState, async () => {
+            receipt = await validatePlanRevisionPromotion(this.layout.workspaceRoot, this.layout.loopId, candidateDigest);
+        });
+    }
     async setMarkdownLanguage(language, expected) {
         const snapshot = await this.snapshot();
         if (!cursorsEqual(cursorFor(snapshot), expected)) {
@@ -573,6 +821,7 @@ class FileLoopLedger {
                 phase: snapshot.phase,
             });
         }
+        await checkAuthority(this.layout.workspaceRoot, this.layout.loopId);
         if (snapshot.markdown_language === language)
             return snapshot;
         const nextState = { ...stateOf(snapshot), markdown_language: language };
@@ -581,13 +830,33 @@ class FileLoopLedger {
         return committed.snapshot;
     }
     async recover() {
+        const verifyRecoveryIdentity = async () => {
+            const view = await readCommittedLedger(this.layout, { allowStaleSnapshot: true }).catch((error) => {
+                if (error instanceof LoopError && error.code === "SCHEMA_INVALID" && error.details.schema === "loop-authorization")
+                    throw new LoopError("AUTHORIZATION_REQUIRED", "Unsupported authorization cannot be reconstructed; start a fresh Loop and preserve the existing evidence.");
+                throw error;
+            });
+            if (view.transactions.some(item => item.kind === "AUTHORIZATION")) {
+                // This validates v3 identity/digests and committed facts, not live write
+                // authority. Terminal or revoked grants must still permit reconstruction.
+                const { readLoopAuthority } = await import("./activation.js");
+                await readLoopAuthority(this.layout.workspaceRoot, this.layout.loopId, { allowStaleSnapshot: true });
+            }
+        };
+        await verifyRecoveryIdentity();
+        return withProjectAuthorityFence(this.layout.workspaceRoot, async () => {
+            await verifyRecoveryIdentity();
+            return this.#recoverLocked();
+        });
+    }
+    async #recoverLocked() {
         const lease = await this.#lease();
         try {
             const events = await readEvents(this.layout.eventsJsonl);
             assertEventLoop(events, this.layout.loopId);
             const transactions = parseTransactions(events);
             const committed = transactions.filter((transaction) => transaction.commit !== undefined);
-            let rebuilt = initialSnapshot(this.layout.loopId);
+            let rebuilt = await initialLedgerSnapshot(this.layout, transactions);
             const transactionsById = new Map(transactions.map((transaction) => [transaction.transactionId, transaction]));
             const envelopes = new Map();
             for (const event of events) {
@@ -651,6 +920,13 @@ class FileLoopLedger {
                         quarantined.push(destination);
                 }
             }
+            // Public checkpoint files are fixed projections of COMMIT-bound artifacts.
+            // Replay keeps each old envelope.state verbatim; artifact.status is not a transition.
+            for (const transaction of committed.filter(entry => entry.kind === "CHECKPOINT")) {
+                const checkpoint = envelopes.get(transaction.transactionId).artifact;
+                await lease.runExclusive(() => publishCommittedCheckpoint(this.layout, checkpoint));
+            }
+            await lease.runExclusive(() => restoreCommittedPublicProjections(this.layout));
             return {
                 committedTransactions: committed.map((transaction) => transaction.transactionId),
                 abandonedTransactions: transactions
@@ -681,6 +957,80 @@ async function loadWorkflow() {
         }
     }
     throw new LoopError("SCHEMA_INVALID", "Workflow specification was not found.");
+}
+/** Fixed projections of committed facts, never an authorization to run a writer.
+ * Handoff-bound Markdown remains immutable. Recovery cannot invent a missing task.
+ */
+async function restoreCommittedPublicProjections(layout, fault) {
+    const view = await readCommittedLedger(layout);
+    const grant = view.transactions.filter(item => item.kind === "AUTHORIZATION").at(-1)?.artifact;
+    if (!grant || view.snapshot.handoff_digest !== null)
+        return;
+    // Initial publication may stop between either sidecar. Both recovery paths
+    // require current authority; committed terminal projections remain repairable.
+    if (view.snapshot.phase !== "CANCELLED") {
+        try {
+            await checkAuthority(layout.workspaceRoot, layout.loopId, { closeout: true });
+        }
+        catch (authorityError) {
+            if (authorityError instanceof LoopError && authorityError.code === "AUTHORIZATION_REQUIRED")
+                return;
+            throw authorityError;
+        }
+    }
+    const narrativeFile = join(layout.loopRoot, "narrative.json");
+    await assertDedicatedPath(layout.workspaceRoot, narrativeFile);
+    await assertDedicatedPath(layout.workspaceRoot, layout.loopMarkdown);
+    let narrative;
+    let restoreInitializationNarrative = false;
+    try {
+        narrative = JSON.parse(await readFile(narrativeFile, "utf8"));
+    }
+    catch (error) {
+        if (errorCode(error) !== "ENOENT")
+            throw error;
+        // Only an interrupted initial publication has a fully recoverable narrative:
+        // derive it from verified genesis and committed transitions, never a callback.
+        if (!["NEW", "ORIENTING"].includes(view.snapshot.phase) || view.snapshot.status !== "ACTIVE"
+            || view.transactions.some(item => !["BOOTSTRAP", "AUTHORIZATION", "TRANSITION"].includes(item.kind))
+            || view.transactions.filter(item => item.kind === "AUTHORIZATION").length !== 1)
+            return;
+        const { readInitialization } = await import("./initialization.js");
+        const genesis = await readInitialization(layout.workspaceRoot, layout.loopId);
+        narrative = { task: genesis.task, journey: [] };
+        restoreInitializationNarrative = true;
+    }
+    if (typeof narrative.task !== "string" || sha256Hex(narrative.task) !== grant.task_scope_digest)
+        throw new LoopError("RECONCILE_REQUIRED", "Public projection task differs from the committed scope.");
+    const terminal = view.snapshot.phase === "CANCELLED";
+    let markdownMissing = false;
+    try {
+        await readFile(layout.loopMarkdown);
+    }
+    catch (error) {
+        if (errorCode(error) !== "ENOENT")
+            throw error;
+        markdownMissing = true;
+    }
+    if (!terminal && !markdownMissing && !restoreInitializationNarrative)
+        return;
+    const journey = view.transactions.filter(item => item.kind === "TRANSITION").map(item => {
+        const state = item.artifact;
+        return `Transitioned to ${state.phase} (${state.status}).`;
+    });
+    const projected = { task: narrative.task, journey };
+    if (terminal || restoreInitializationNarrative) {
+        const bytes = new TextEncoder().encode(JSON.stringify(projected));
+        if (restoreInitializationNarrative || !Buffer.from(bytes).equals(await readFile(narrativeFile)))
+            await atomicWriteFile(narrativeFile, bytes);
+        await fault?.("after-terminal-narrative");
+    }
+    const markdown = renderLoopMarkdown({ loopId: layout.loopId, phase: view.snapshot.phase, status: view.snapshot.status,
+        problemAndContract: [projected.task], designAndSafetyInvariants: [], outOfScope: [], tasks: [projected.task], report: [], verification: [], reviewAndResidualRisk: [], journeyLog: journey, evidenceDigests: [], manifests: [] }, view.snapshot.markdown_language);
+    if (markdownMissing || await readFile(layout.loopMarkdown, "utf8") !== markdown)
+        await atomicWriteFile(layout.loopMarkdown, new TextEncoder().encode(markdown));
+    if (terminal)
+        await fault?.("after-terminal-markdown");
 }
 export async function openLedger(layout, options = {}) {
     await mkdir(layout.loopRoot, { recursive: true });
@@ -716,7 +1066,7 @@ export async function openLedger(layout, options = {}) {
                     return;
                 }
                 await options.fault?.("before-snapshot-replace");
-                await atomicWriteJson(layout.loopJson, initialSnapshot(layout.loopId));
+                await atomicWriteJson(layout.loopJson, await initializationSnapshot(layout));
                 await options.fault?.("after-snapshot-replace");
             });
         }

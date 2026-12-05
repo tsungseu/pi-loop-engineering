@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Digest, LoopId } from "../../src/contracts/domain.js";
-import type { EvidenceRecord, GateRequirement } from "../../src/contracts/harness.js";
+import type { CommandEvidenceRecord, GateRequirement } from "../../src/contracts/harness.js";
 import {
   assertFinalizeGates,
   summarizeEnvironmentGates,
@@ -19,10 +19,12 @@ function gate(overrides: Partial<GateRequirement> & Pick<GateRequirement, "gate_
   };
 }
 
-function evidenceFor(evidenceId: string, result: EvidenceRecord["result"]): EvidenceRecord {
+function evidenceFor(evidenceId: string, result: CommandEvidenceRecord["result"]): CommandEvidenceRecord {
   const common = digest("a");
   return {
     schema_version: 1,
+    kind: "COMMAND",
+    scope: "SOURCE_STATIC",
     evidence_id: evidenceId,
     loop_id: "loop-dag-001" as LoopId,
     work_item_id: "work-001",

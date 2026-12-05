@@ -1,3 +1,4 @@
+import { withActivation } from "../helpers/activation-fixture.js";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -33,7 +34,7 @@ function childEnvironment(): NodeJS.ProcessEnv {
 
 function runDist(bin: string, args: readonly string[]): Promise<DistResult> {
   return new Promise((resolvePromise) => {
-    const child = spawn(process.execPath, [join(repositoryRoot, "dist", "cli", `${bin}.js`), ...args], {
+    const child = spawn(process.execPath, [join(process.env.PAI_TEST_CLI_ROOT ?? join(repositoryRoot, "dist"), "cli", `${bin}.js`), ...withActivation(args)], {
       cwd: repositoryRoot,
       env: childEnvironment(),
       stdio: ["ignore", "pipe", "pipe"],
@@ -49,7 +50,7 @@ function runDist(bin: string, args: readonly string[]): Promise<DistResult> {
 }
 
 async function workspace(t: { after(fn: () => unknown): void }): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "pi-loopctl-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-loopctl-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }
@@ -131,7 +132,17 @@ test("loopctl resume returns the active snapshot for an exact identifier", async
 test("loopctl resume rejects a cancelled Loop", async (t) => {
   const root = await workspace(t);
   const started = JSON.parse((await runDist("loopctl", ["start", "--workspace", root, "--task", "Calibrate"])).stdout);
-  await runDist("loopctl", ["transition", "--workspace", root, "--loop-id", started.loop_id, "--to", "CANCELLED", "--status", "CANCELLED"]);
+  const cancelled = await runDist("loopctl", ["transition", "--workspace", root, "--loop-id", started.loop_id, "--to", "CANCELLED", "--status", "CANCELLED"]);
+  assert.equal(cancelled.exitCode, 0, cancelled.stderr);
+  const terminal = JSON.parse(cancelled.stdout);
+  assert.equal(terminal.phase, "CANCELLED");
+  assert.equal(terminal.status, "CANCELLED");
+  const sidecar = JSON.parse(await readFile(join(loopRoot(root, started.loop_id), "narrative.json"), "utf8"));
+  assert.equal(sidecar.journey.at(-1), "Transitioned to CANCELLED (CANCELLED).");
+  assert.deepEqual(JSON.parse(await readFile(join(loopRoot(root, started.loop_id), "LOOP.json"), "utf8")), terminal);
+  assert.match(await readFile(join(loopRoot(root, started.loop_id), "LOOP.md"), "utf8"), /CANCELLED/);
+  const reconcile = await runDist("loopctl", ["reconcile", "--workspace", root, "--loop-id", started.loop_id]);
+  assert.equal(reconcile.exitCode, 0, reconcile.stderr);
   const result = await runDist("loopctl", ["resume", "--workspace", root, "--loop-id", started.loop_id]);
   assert.notEqual(result.exitCode, 0);
   assert.equal(JSON.parse(result.stderr).error.code, "INVALID_TRANSITION");

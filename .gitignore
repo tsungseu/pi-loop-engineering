@@ -9,9 +9,11 @@ build/
 venv/
 env/
 
-# --- Superworkflows runtime state ---
+# --- Local engineering state ---
 # Durable run state and machine-captured evidence are per-machine, never committed.
 .ai/
+.ai-loop/
+.dist-check-*/
 # CodeGraph index is generated tooling state, excluded from freshness/runtime hashes.
 .codegraph/
 
@@ -23,15 +25,9 @@ env/
 htmlcov/
 node_modules/
 .test-dist/
+.test-*/
+.codex-trial/
 *.tmp-*
-
-# --- Local-only planning / design notes (superpowers SDD artifacts) ---
-# These are per-developer working notes, not part of the shipped plugin.
-docs/
-.superpowers/
-findings.md
-progress.md
-task_plan.md
 
 # --- Editors / IDE ---
 .vscode/

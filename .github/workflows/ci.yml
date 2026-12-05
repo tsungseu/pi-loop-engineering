@@ -9,7 +9,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    env:
+      PAI_REQUIRE_LINUX_ISOLATION: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap g++
+      - run: npm test
+      - run: git diff --check
+  portable-contracts:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
         node: [22, 24]
     runs-on: ${{ matrix.os }}
     steps:
@@ -19,7 +38,8 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm test
-      - run: npm run validate:plugin:codex
+      - run: npm run typecheck
+      - run: npm run schema:check
+      - run: npm run check:dist
       - run: npm run validate:plugin
       - run: git diff --check

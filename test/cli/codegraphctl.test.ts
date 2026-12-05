@@ -30,7 +30,7 @@ function childEnvironment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
 
 function runDist(bin: string, args: readonly string[], env?: NodeJS.ProcessEnv): Promise<DistResult> {
   return new Promise((resolvePromise) => {
-    const child = spawn(process.execPath, [join(repositoryRoot, "dist", "cli", `${bin}.js`), ...args], {
+    const child = spawn(process.execPath, [join(process.env.PAI_TEST_CLI_ROOT ?? join(repositoryRoot, "dist"), "cli", `${bin}.js`), ...args], {
       cwd: repositoryRoot,
       env: env ?? childEnvironment(),
       stdio: ["ignore", "pipe", "pipe"],
@@ -46,7 +46,7 @@ function runDist(bin: string, args: readonly string[], env?: NodeJS.ProcessEnv):
 }
 
 async function workspace(t: { after(fn: () => unknown): void }): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "pi-codegraphctl-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-codegraphctl-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }
@@ -74,7 +74,7 @@ async function installFakeCodegraph(
     statusStdout?: string;
   } = {},
 ): Promise<string> {
-  const bin = await mkdtemp(join(tmpdir(), "pi-fake-codegraph-"));
+  const bin = await mkdtemp(join(tmpdir(), "pai-fake-codegraph-"));
   t.after(() => rm(bin, { recursive: true, force: true }));
   const exploreOk = options.exploreOk ?? true;
   const syncOk = options.syncOk ?? true;

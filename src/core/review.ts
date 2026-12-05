@@ -1,8 +1,16 @@
-import { mkdir, readFile } from "node:fs/promises";
+import { withAuthorityCommit, assertControlPath } from "./authority-fence.js";
+import { mkdir, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { LoopError, type Digest, type LoopId } from "../contracts/domain.js";
 import { atomicWriteJson } from "./atomic-json.js";
 import { resolveLayout, type LoopLayout } from "./paths.js";
+import { routeAgent, type RoutingInput } from "./model-routing.js";
+import type { ReviewSubject } from "../contracts/review.js";
+import type { H1Harness } from "../contracts/harness.js";
+import { readCommittedLedger } from "./ledger.js";
+import { assertJointReviewPassed, evaluateReviewRound, readReviewRounds, reviewSubjectDigest } from "./review-rounds.js";
+import { finalReviewSubject, observeHandoffFreshnessFacts } from "./handoff.js";
+import { readProjectPolicy } from "./project-policy.js";
 
 export type RiskLevel = "LOW" | "MEDIUM" | "HIGH";
 export type ReviewGate = "PLAN" | "FINAL_DIFF" | "CODE" | "SAFETY_ENVIRONMENT";
@@ -39,6 +47,7 @@ export interface RequirementContract {
 }
 
 export interface ReviewerRequest {
+  routing?: Omit<RoutingInput, "role">;
   workspace: string;
   loopId: LoopId;
   gate: ReviewGate;
@@ -48,12 +57,14 @@ export interface ReviewerRequest {
   headSha: string;
   sourceDigest: Digest;
   diffCoordinates: readonly string[];
+  subject?: ReviewSubject;
   acceptance: readonly string[];
   verificationEvidenceIds: readonly string[];
   privateOutputRoot: string;
 }
 
 export interface ReviewAssignment {
+  modelRouting: ReturnType<typeof routeAgent>;
   loopId: LoopId;
   gate: ReviewGate;
   reviewerActor: string;
@@ -62,6 +73,7 @@ export interface ReviewAssignment {
   headSha: string;
   sourceDigest: Digest;
   diffCoordinates: readonly string[];
+  subject?: ReviewSubject;
   acceptance: readonly string[];
   verificationEvidenceIds: readonly string[];
   privateOutputRoot: string;
@@ -198,7 +210,7 @@ async function writeAssignments(layout: LoopLayout, store: AssignmentStore): Pro
   await atomicWriteJson(assignmentsPath(layout), store);
 }
 
-export async function recordRisk(
+async function recordRiskLocked(
   workspace: string,
   loopId: LoopId,
   risk: RiskLevel,
@@ -230,7 +242,7 @@ export async function readPersistedRisk(workspace: string, loopId: LoopId): Prom
   }
 }
 
-export async function recordVerdict(
+async function recordVerdictLocked(
   workspace: string,
   loopId: LoopId,
   verdict: ReviewVerdict,
@@ -278,7 +290,7 @@ export function requiredReviewGates(risk: RiskLevel): readonly ReviewGate[] {
     case "MEDIUM":
       return ["PLAN", "FINAL_DIFF"];
     case "HIGH":
-      return ["PLAN", "CODE", "SAFETY_ENVIRONMENT"];
+      return ["PLAN", "CODE", "SAFETY_ENVIRONMENT", "FINAL_DIFF"];
   }
 }
 
@@ -295,18 +307,22 @@ function assertIndependentReviewer(request: ReviewerRequest): void {
   }
 }
 
-export async function admitReviewer(request: ReviewerRequest): Promise<ReviewAssignment> {
+async function admitReviewerLocked(request: ReviewerRequest): Promise<ReviewAssignment> {
   assertIndependentReviewer(request);
   if (request.acceptance.length === 0) {
     throw new LoopError("SCHEMA_INVALID", "Reviewer input must include acceptance criteria.");
   }
-  if (request.diffCoordinates.length === 0) {
+  if (request.gate === "PLAN" && (request.subject?.kind !== "PLAN" || request.subject.text.trim() === "" || reviewSubjectDigest(request.subject) !== request.sourceDigest)) {
+    throw new LoopError("SCHEMA_INVALID", "PLAN admission requires typed immutable plan text bound to its digest.");
+  }
+  if (request.gate !== "PLAN" && request.diffCoordinates.length === 0) {
     throw new LoopError("SCHEMA_INVALID", "Reviewer input must include Diff coordinates.");
   }
   if (request.privateOutputRoot.trim() === "") {
     throw new LoopError("SCHEMA_INVALID", "Reviewer private output root is required.");
   }
   const assignment: ReviewAssignment = {
+    modelRouting: routeAgent({ ...request.routing, role: request.gate === "SAFETY_ENVIRONMENT" ? "safety-reviewer" : "reviewer" }),
     loopId: request.loopId,
     gate: request.gate,
     reviewerActor: request.reviewerActor,
@@ -315,6 +331,7 @@ export async function admitReviewer(request: ReviewerRequest): Promise<ReviewAss
     headSha: request.headSha,
     sourceDigest: request.sourceDigest,
     diffCoordinates: [...request.diffCoordinates],
+    ...(request.subject ? { subject: request.subject } : {}),
     acceptance: [...request.acceptance],
     verificationEvidenceIds: [...request.verificationEvidenceIds],
     privateOutputRoot: request.privateOutputRoot,
@@ -335,7 +352,7 @@ export async function admitReviewer(request: ReviewerRequest): Promise<ReviewAss
   return assignment;
 }
 
-export async function recordFindingUpdate(update: FindingUpdate): Promise<Finding> {
+async function recordFindingUpdateLocked(update: FindingUpdate): Promise<Finding> {
   const layout = resolveLayout(update.workspace, update.loopId);
   const store = await readFindings(layout);
   const existing = store.findings[update.findingId];
@@ -396,9 +413,9 @@ export async function listReviewAssignments(
 }
 
 function budgetsExhausted(budgets: VerdictBudgets): boolean {
-  return budgets.attemptsUsed >= budgets.attempts
-    || budgets.reviewsUsed >= budgets.reviews
-    || budgets.transitionsUsed >= budgets.transitions;
+  return budgets.attemptsUsed > budgets.attempts
+    || budgets.reviewsUsed > budgets.reviews
+    || budgets.transitionsUsed > budgets.transitions;
 }
 
 export function aggregateVerdict(input: VerdictInput): ReviewVerdict {
@@ -431,4 +448,59 @@ export function aggregateVerdict(input: VerdictInput): ReviewVerdict {
   }
   if (blocked.length > 0) return { kind: "BLOCKED", reasons: blocked };
   return { kind: "PASS" };
+}
+
+/** Runtime verdict derives authority from immutable rounds and live facts, never caller completed-gate flags. */
+async function aggregateJointVerdictLocked(input: VerdictInput & { reviewGateId?: string }): Promise<ReviewVerdict> {
+  try {
+    if (!input.reviewGateId) throw new LoopError("HARNESS_REQUIRED", "Final integrated joint review gate is required.");
+    const layout = resolveLayout(input.workspace, input.loopId);
+    const view = await readCommittedLedger(layout);
+    const h1 = view.transactions.filter((entry) => entry.kind === "HARNESS").map((entry) => entry.artifact as H1Harness).find((entry) => entry.digest === view.snapshot.current_harness_digest);
+    if (!h1) throw new LoopError("HARNESS_REQUIRED", "A current execution Harness is required.");
+    const observed = await observeHandoffFreshnessFacts(input.workspace, input.loopId);
+    if (observed.kind !== "OBSERVED") throw new LoopError("HARNESS_DRIFT", observed.reason);
+    const policy = await readProjectPolicy(layout);
+    const persistedRisk = await readPersistedRisk(input.workspace, input.loopId);
+    const risks = [input.risk, policy?.risk_class, persistedRisk];
+    const risk: RiskLevel = risks.includes("HIGH") ? "HIGH" : risks.includes("MEDIUM") ? "MEDIUM" : "LOW";
+    const latestRound = (await readReviewRounds(input.workspace, input.loopId, input.reviewGateId)).at(-1);
+    if (latestRound?.gate === "FINAL_INTEGRATED" && latestRound.subject.kind === "DIFF" && latestRound.subject.harnessDigest === h1.digest && latestRound.subject.waveInputDigest === h1.wave_input_digest && evaluateReviewRound(latestRound).kind === "NON_CONVERGENT") {
+      const evaluated = evaluateReviewRound(latestRound);
+      return { kind: "NON_CONVERGENT", reasons: evaluated.kind === "NON_CONVERGENT" ? evaluated.reasons : [], checkpointRequired: true };
+    }
+    const subject = finalReviewSubject({ h1, ...observed.facts });
+    const final = await assertJointReviewPassed({ workspace: input.workspace, loopId: input.loopId, gateId: input.reviewGateId, gate: "FINAL_INTEGRATED", subjectDigest: reviewSubjectDigest(subject), minimumRisk: risk, acceptance: h1.acceptance, sourceDigest: observed.facts.reviewedTreeDigest, harnessDigest: h1.digest, waveInputDigest: h1.wave_input_digest, evidenceManifestDigest: observed.facts.evidenceManifestDigest });
+    let planPassed = false;
+    for (const entry of await readdir(join(layout.loopRoot, "review-rounds"), { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/u.test(entry.name)) continue;
+      const round = (await readReviewRounds(input.workspace, input.loopId, entry.name)).at(-1);
+      if (round?.gate === "PLAN" && round.subjectDigest === h1.plan_digest && evaluateReviewRound(round).kind === "PASS" && JSON.stringify(round.subject.acceptance) === JSON.stringify(h1.acceptance)) {
+        await assertJointReviewPassed({ workspace: input.workspace, loopId: input.loopId, gateId: entry.name, gate: "PLAN", subjectDigest: h1.plan_digest, minimumRisk: risk, acceptance: h1.acceptance });
+        planPassed = true;
+      }
+    }
+    if (!planPassed) throw new LoopError("HARNESS_REQUIRED", "Current plan lacks a passed joint review.");
+    const completedGates: ReviewGate[] = ["PLAN", "FINAL_DIFF", "CODE"];
+    if (final.requiredReviewers.some((reviewer) => reviewer.role === "SAFETY_ENVIRONMENT")) completedGates.push("SAFETY_ENVIRONMENT");
+    return aggregateVerdict({ ...input, risk, completedGates, budgets: { ...input.budgets, attempts: h1.budgets.attempts, reviews: h1.budgets.reviews, transitions: h1.budgets.transitions, reviewsUsed: Math.max(input.budgets.reviewsUsed, final.round) }, evidenceFresh: observed.facts.h1Digest === h1.digest && observed.facts.projectPolicyDigest === h1.project_policy_digest, findings: await listFindings(input.workspace, input.loopId) });
+  } catch (error) {
+    return { kind: "BLOCKED", reasons: [error instanceof Error ? error.message : "Joint review evidence could not be verified."] };
+  }
+}
+
+export async function recordRisk(workspace: string, loopId: LoopId, risk: RiskLevel, source: RiskStore["source"] = "verdict"): Promise<RiskLevel> {
+  return withAuthorityCommit(workspace, loopId, {}, async () => { await assertControlPath(workspace, loopId, riskPath(resolveLayout(workspace, loopId))); return recordRiskLocked(workspace, loopId, risk, source); });
+}
+export async function recordVerdict(workspace: string, loopId: LoopId, verdict: ReviewVerdict): Promise<ReviewVerdict> {
+  return withAuthorityCommit(workspace, loopId, {}, async () => { await assertControlPath(workspace, loopId, verdictPath(resolveLayout(workspace, loopId))); return recordVerdictLocked(workspace, loopId, verdict); });
+}
+export async function admitReviewer(request: ReviewerRequest): Promise<ReviewAssignment> {
+  return withAuthorityCommit(request.workspace, request.loopId, {}, () => admitReviewerLocked(request));
+}
+export async function recordFindingUpdate(update: FindingUpdate): Promise<Finding> {
+  return withAuthorityCommit(update.workspace, update.loopId, {}, () => recordFindingUpdateLocked(update));
+}
+export async function aggregateJointVerdict(input: VerdictInput & { reviewGateId?: string }): Promise<ReviewVerdict> {
+  return withAuthorityCommit(input.workspace, input.loopId, {}, () => aggregateJointVerdictLocked(input));
 }

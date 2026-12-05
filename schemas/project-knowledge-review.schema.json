@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://physical-ai-loop-engineering.local/schemas/project-knowledge-review.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "candidate_digest",
+    "knowledge_version",
+    "role",
+    "reviewer_actor",
+    "review_session_id",
+    "verdict",
+    "rationale",
+    "attestations",
+    "findings",
+    "digest",
+    "receipt"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "candidate_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "knowledge_version": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "role": {
+      "enum": [
+        "EVIDENCE_DOMAIN",
+        "CONFLICT_COUNTEREXAMPLE",
+        "SAFETY_ENVIRONMENT"
+      ]
+    },
+    "reviewer_actor": {
+      "type": "string",
+      "minLength": 1
+    },
+    "review_session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "verdict": {
+      "enum": [
+        "PASS",
+        "REVISE",
+        "REJECT"
+      ]
+    },
+    "rationale": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attestations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "evidence_verified",
+        "scope_appropriate",
+        "advisory_only",
+        "no_authority_expansion",
+        "counterexamples_considered",
+        "privacy_verified",
+        "risk_assessed"
+      ],
+      "properties": {
+        "evidence_verified": {
+          "type": "boolean"
+        },
+        "scope_appropriate": {
+          "type": "boolean"
+        },
+        "advisory_only": {
+          "type": "boolean"
+        },
+        "no_authority_expansion": {
+          "type": "boolean"
+        },
+        "counterexamples_considered": {
+          "type": "boolean"
+        },
+        "privacy_verified": {
+          "type": "boolean"
+        },
+        "risk_assessed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "severity",
+          "status",
+          "description"
+        ],
+        "properties": {
+          "severity": {
+            "enum": [
+              "INFO",
+              "WARNING",
+              "BLOCKER"
+            ]
+          },
+          "status": {
+            "enum": [
+              "OPEN",
+              "RESOLVED"
+            ]
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "digest",
+        "session_id"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

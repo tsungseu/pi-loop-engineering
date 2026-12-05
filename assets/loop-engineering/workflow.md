@@ -1,5 +1,5 @@
 <!--
-PI Loop Engineering - Physical AI Coding Loop Engineering.
+Loop Engineering - AI-assisted engineering with reviewed plans and verified outcomes.
 Copyright (c) 2026 Tsung Xu
 
 This program is free software: you can redistribute it and/or modify
@@ -17,79 +17,70 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 Dual-licensed: AGPL-3.0-only OR a separate commercial license.
 -->
 
-# PI Loop Engineering Workflow
+# Loop Engineering Workflow — 0.6.0
 
-This file is the sole portable workflow protocol for PI Loop Engineering. A repository may strengthen gates through project policy; it may never silently weaken higher-authority safety or authorization rules.
+This portable protocol is loaded by the single `$loop-engineering` Skill. Project policy may strengthen gates but cannot silently weaken user limits, reviewer independence, evidence freshness or host safety rules. Use [runtime.md](runtime.md) for exact controller commands, [review.md](review.md) for joint review, and [knowledge.md](knowledge.md) for project memory.
 
-## 1. First principles
+## 1. Resolve intent and authority
 
-Engineering is a feedback loop:
+An empty invocation provides help. Route implementation, plan, review, status, watch, knowledge and resume from the actual user request. These are modes, not separate Skills or guaranteed host slash commands. Classify original text via stdin before side effects; never infer authority from a quoted name.
 
-```text
-observe repository and runtime facts
-  -> form an explicit contract
-  -> plan and challenge the plan
-  -> seal H0/H1 harnesses
-  -> implement in bounded ownership
-  -> verify with fresh evidence
-  -> challenge the implementation
-  -> remediate within sealed scope
-  -> finalize an immutable Handoff
-  -> release only through separately authorized actions
-  -> evolve knowledge only through proposals
-```
+Explicit IMPLEMENT, PLAN and REVIEW requests authorize scoped persistent control state, proposals and independently reviewed project memory unless restricted. Only IMPLEMENT grants source writes and plan revision. PLAN/REVIEW follow the analysis track below. Source-only denial does not forbid control records; denial of all filesystem writes forbids every directory, lock, temporary file and receipt. Semantic discovery alone stays session-only; status/watch/knowledge lookup only read existing state.
 
-Read repository instructions first. Resolve CodeGraph capability before structural navigation. When CodeGraph MCP tools are available in the host session, call `node dist/cli/codegraphctl.js resolve --workspace <repo> --mcp-available true`; otherwise omit `--mcp-available`. Never create a missing index from this workflow. Graph output is `STRUCTURAL_HINT` only: it cannot close Findings or prove runtime behavior. Prefer MCP when available, then CLI explore, otherwise native Explore/search/source/Git tools.
+Persistent start requires a nonempty task and a validated current activation request. Reuse a verified v3 grant only for the same repository/task/scope; ambiguous Loop selection requires resolution. Policies and proposals require v2; authorization requires v3 with independent capabilities and task kind. Reject old commands and versions with migration guidance; preserve existing evidence and the baseline backup, without auto-conversion or compatibility execution.
 
-## 2. Authority and truth
+## 2. Discover with H0 and retrieve relevant knowledge
 
-Apply authority in this order:
+Resolve local instructions and repository ownership, immutable inputs, acceptance, excluded work, environment, tools and stop conditions. Query existing CodeGraph before structural exploration when available; never create an index implicitly. Graph output is a structural hint, not runtime evidence.
 
-1. system, developer, sandbox, and explicit user authorization;
-2. repository `AGENTS.md` and equivalent local instructions;
-3. optional project policy under `.ai-loop/`;
-4. plugin `workflow-spec.json` and this baseline;
-5. selected Skill and delegated-agent prompt.
+H0 binds repository identity, policy and exploration constraints; exploration does not require H1. Retrieve accepted project knowledge with its candidate/source/dependency provenance. Stale, conflicting or revoked entries are not planning facts. Memory is advisory and cannot override current source, user instructions, authorizations or safety boundaries.
 
-Public commands are exactly four: `$loop-engineering`, `$status`, `$release`, and `$knowledge-evolution`. There is no Router Skill. Shared classification lives in `assets/router/trigger-policy.json` and is invoked through `node dist/cli/triggerctl.js` before side effects.
+## 3. Jointly review the exact plan
 
-### Activation, persistence, and authority
+Write the proposed objective, acceptance, paths, capabilities, actors, budgets, evidence gates, exclusions, rollback and stop rules. PLAN requires independent correctness/feasibility and constraints/evidence review; HIGH risk adds safety/environment. Pure text plans need no diff or H1.
 
-Keep three decisions independent:
+Authors cannot review themselves. All required reviewers bind the same exact subject digest and acceptance criteria in distinct sessions. Persist raw receipts only under authorized persistent work, copy and digest-check them, and use the controller-derived joint verdict. Missing, stale, timed-out, conflicting, REVISE or rejected responses block progress. Each logical gate has at most two rounds; exhausting them means stop/checkpoint, not endless retries under renamed gates.
 
-- **route**: which of the four Skills applies, or an internal read-only Review mode;
-- **persistence**: forbidden, session-only, or authorized persistent Loop under exact `$loop-engineering`;
-- **authority**: read-only, repository-write, readiness-only, readiness_or_authorized, proposal-only, blocked, or pending action-scoped approval.
+## 4. Seal H1 and implement bounded batches
 
-Implicit selection is session-only: it must not create `.ai-loop/`, mutate an existing CodeGraph index, claim resumability, or perform external/hardware actions. Persistent Loop state requires exact `$loop-engineering`. External and hardware work additionally require `$release`, a fresh Final Handoff, and exact action-scoped authorization.
+After passing PLAN review, seal H1 with its review binding and a captured WaveInput. No H1 means no persistent implementation writes or write Sub-agents. Bind work items, worktrees, read/write sets, ownership, leases, attempt/fencing identity, budgets, evidence IDs and stop conditions. Keep at most four active children plus the coordinator and forbid recursive dispatch.
 
-Natural-language Review requests load `assets/loop-engineering/review.md` and a read-only Reviewer inside session-only `$loop-engineering` mode. Do not expose a separate Review command.
+Route ordinary work to Sol/high and difficult/uncertain/HIGH-risk/cross-module/conflicting-evidence work to Astra/high; safety/environment review uses Astra/high. Preserve role authority during model escalation, block on model failure and never silently substitute. Use independent fresh read-only sessions for review; native TOMLs alone are not sandbox enforcement.
 
-### CodeGraph lifecycle and limits
+Each BATCH is reviewed against its exact sealed bundle/WaveInput/H1 subject before integration. Record actual command outputs and artifacts through evidence capture and admission. Do not promote a document, successful process exit, simulation, or historical test into a stronger proof.
 
-1. Read repository instructions, then call `codegraphctl` `resolve` / `health` / `sync-existing` only.
-2. Missing indexes fall back to native exploration unless repository rules make CodeGraph mandatory, in which case stop as `BLOCKED`.
-3. Exact writable Loops may synchronize an already present index with `sync-existing`. Synchronization failure is `DEGRADED` unless CodeGraph is mandatory.
-4. Re-read decisive source and current diffs. Graph reachability is never runtime correctness.
+## 5. Revise without widening authority
 
-## 3. Persistent Loop protocol
+Stop new dispatch and genuinely settle every OPEN/ABANDONED reservation before publishing or promoting a locked immutable plan revision candidate bound to current authority/H1/WaveInput. Verify that live workers actually completed or were explicitly stopped. Reconciliation and lease expiry are bookkeeping, not proof that a worker stopped; do not describe them as automatic isolation. A pending bundle may remain, but old-H1 results stay fenced. Preserve objective, acceptance, exclusions, paths, capabilities, actors, budgets and stop rules within the authorized scope. Obtain fresh PLAN review, promote through the controller, then pass through planning/H1 with a new WaveInput. Reject late results from the prior H1. A terminal Loop cannot be reopened; new scope requires new authorization and a child/new Loop.
 
-Exact `$loop-engineering` automatically bootstraps a persistent Loop under `.ai-loop/loop/<loop-id>/` with `LOOP.json`, `LOOP.md`, harnesses, evidence, checkpoints, and a single Final Handoff. Implicit routes remain session-only and write no `.ai-loop/` state.
+## 6. Verify, review integration, and finalize
 
-Machine phases follow `workflow-spec.json`. Status overlays (`ACTIVE`, `DEGRADED`, `PAUSED`, `BLOCKED`, `NON_CONVERGENT`, `COMPLETE`, `CANCELLED`) do not invent alternate phases. `HANDOFF_READY + COMPLETE` means engineering handoff is finished, not that code was released.
+Run relevant checks, retain real output/exit/artifact/source bindings, and distinguish local LOOP_REQUIRED evidence from pending external/physical gates. Resolve findings through independent verification of current facts. FINAL_INTEGRATED uses the same two/three-role policy and current integrated source, H1, WaveInput and evidence manifest. Bind the final verdict through `review_gate_id`.
 
-## 4. Harness, dispatch, and review
+Finalize only after required evidence and review gates pass. Handoff is single-write, ledger-bound and immutable. Record residual risks, rollback intent and remaining environment gates honestly. Source, policy or evidence changes after Handoff require new authorized work, not mutation of sealed history.
 
-- Forge read-only `H0` during Bootstrap. Seal immutable `H1` only after required Plan Review.
-- No H1 means no source writes and no write Sub-agents.
-- Bound Sub-agents with work items, Worktrees, WaveInput, leases, attempts, and fencing tokens. Recursive dispatch is forbidden.
-- Risk-adaptive Review is mandatory: Low requires final Diff Review; Medium adds Plan Review; High adds Code and Safety/Environment Evidence Review.
-- Implementers may mark Findings `FIXED`; only independent Reviewers may mark `VERIFIED` on current commit and evidence.
+## 7. Observe without controlling
 
-## 5. Final Handoff stop
+Give the user a copyable `loopctl.js watch --workspace REPO [--loop-id ID]` command during persistent work; it prints one read-only JSON snapshot and exits on all streams. Keep progress updates concise. The snapshot separates committed phase from task observations, work counts and UNKNOWN/STALE facts. Never invent percentages. Watch/status never create directories, repair state, install services or change the host.
 
-Loop Engineering stops at an immutable Final Handoff. It has no Release authority. `$release` consumes only a fresh Final Handoff through a separate lifecycle. Stale Handoffs require a Child Loop rather than overwriting the completed Loop.
+## 8. Close out and review knowledge before the final reply
 
-## 6. Evidence and physical actions
+After Handoff or a committed PAUSED/BLOCKED checkpoint, record recap: completed work, actual verification, remaining gates, resume entry and candidate lessons. Completed authorized work can produce real proposals, independent knowledge reviews and reviewed adoption. Knowledge review has at most two rounds per stable lineage; different reviewer sessions or candidate digests cannot reset the budget, and unresolved second-round findings block adoption. Paused/blocked observations do not become promoted conclusions. No useful lesson means no fabricated proposal.
 
-Prefer machine-captured evidence with argv, cwd, timing, exit code, digests, and commit identity. Lower environments never prove higher ones. Push, PR/MR, tag, publish, deploy, HIL, and real-robot actions require fresh action/target authorization through `$release` and are never implied by Skill selection.
+APPROVED is not accepted memory, and accepted memory is not APPLIED engineering. Adoption is project-local and advisory; changes to production code/policy/Skills require separately authorized engineering. Failed closeout/adoption remains pending without invalidating the sealed Handoff. There is no host SessionEnd hook; crashes can leave pending state requiring authorized retry/reconciliation.
+
+Release execution, its CLI and release agents are removed. Historical release schema data remains data only. External publication, deployment, HIL, robot operation and actuation require another explicitly authorized workflow outside this plugin. No global or external knowledge synchronization occurs.
+
+## PLAN/REVIEW branch
+
+Explicit planning and review are persistent tasks with control-write authority and no source-write authority. From CONTRACTED enter ANALYZING, capture scoped Git/filesystem/text SourceSnapshot inputs, select AUTO review depth. Explicit low-risk, ordinary, single-module and conflict-free work freezes a COMPACT author report and source packet for one independent combined reviewer. Missing/higher-risk facts require FULL bounded FIND → VERIFY and aggregate admitted v2 receipts. Capture the report with exact acceptance, author, findings and snapshot/authorization/task-scope digests. Enter REVIEWING and run FINAL_DELIVERABLE joint review; no implementation H1, WaveInput or source Diff is required.
+
+Rework returns REVIEWING → ANALYZING while preserving the logical two-round gate budget. FINALIZING verifies current source/report/authority and any registered required queue before committing the analysis Handoff. OPEN HIGH project findings may remain accurately documented; report completion has `project_fixed:false` and never implies implementation success.
+
+Four child slots are shared across implementation, analysis, formal review and knowledge review. Fixed FIND → VERIFY is a bounded pipeline, not an arbitrary workflow engine. Reservations, actual process identities, structured receipt hashes and compare-and-swap commits distinguish the before-spawn, running, output-before-commit and committed recovery windows. Unknown/live groups retain slots and path leases.
+
+Static observations are distinct from commands and cannot become PASS. Analysis commands and version probes require strict Linux bubblewrap isolation, private source/scratch and safe output import; unsupported hosts can perform static analysis only. Completed IMPLEMENT/PLAN/REVIEW can produce real knowledge proposals, but APPLIED always requires an independent completed IMPLEMENT Handoff with H1 and final integrated review.
+
+Use `analysis-context` for an actionable read-only continuation packet. Register required native verification through `analysis-preflight` before any model attempt. Dependency readiness and project failure are distinct; required dynamic evidence never falls back to static-only completion. VERIFY `ADJUDICATED` permits SUPPORTED and REFUTED while retaining candidates/counterevidence; INSUFFICIENT stops retries. Escalation is one-way COMPACT → FULL under the same two-round review budget.
+
+After exact report review, use `analysis-finish` for bounded Handoff/checkpoint plus recap and return its ready summary. The helper is idempotent, recovers committed Handoff before COMPLETE and repairs a missing recap projection; a stale ledger first requires the explicit existing reconcile operation. No automatic model scheduler or host SessionEnd hook is added. Report measured process costs honestly; this release does not claim net defect-finding or delivery-speed improvements.

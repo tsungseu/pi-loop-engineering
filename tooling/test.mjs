@@ -13,7 +13,7 @@ if (group === undefined || !/^[A-Za-z0-9_-]+$/.test(group)) {
 
 function run(arguments_) {
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(process.execPath, arguments_, { cwd: repositoryRoot, stdio: "inherit" });
+    const child = spawn(process.execPath, arguments_, { cwd: repositoryRoot, stdio: "inherit", env: { ...process.env, PAI_TEST_CLI_ROOT: resolve(testOutput, "src") } });
     child.on("error", rejectPromise);
     child.on("exit", (code, signal) => {
       if (code === 0) {

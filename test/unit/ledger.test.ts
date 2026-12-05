@@ -1,3 +1,4 @@
+import { initializeLoop } from "../../src/core/initialization.js";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -6,10 +7,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { sha256Hex, type Digest } from "../../src/contracts/domain.js";
+import type { Checkpoint } from "../../src/contracts/release.js";
 import { atomicWriteJson, canonicalJsonBytes } from "../../src/core/atomic-json.js";
 import { openLedger, type LedgerCursor, type TransactionKind } from "../../src/core/ledger.js";
 import { reconcileLockGuard, type LockClock } from "../../src/core/lock.js";
-import { parseLoopId, resolveLayout } from "../../src/core/paths.js";
+import { parseLoopId, resolveLayout, type LoopLayout } from "../../src/core/paths.js";
 
 const digest = (character: string): Digest => character.repeat(64) as Digest;
 const timestamp = "2026-08-06T00:00:00.000Z";
@@ -26,11 +28,16 @@ class ManualClock implements LockClock {
   }
 }
 
+async function authorizedLedger(layout: LoopLayout) {
+  return (await initializeLoop({ workspace: layout.workspaceRoot, loopId: layout.loopId, task: "Ledger test", request: { prompt: "$loop-engineering implement ledger tests" } })).ledger;
+}
+const initialEvents = ["BOOTSTRAP_INTENT", "BOOTSTRAP_COMMIT", "AUTHORIZATION_INTENT", "AUTHORIZATION_COMMIT"];
+
 async function createLedger(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), "pi-ledger-unit-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-ledger-unit-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const layout = resolveLayout(root, parseLoopId("loop-ledger-001"));
-  return { layout, ledger: await openLedger(layout) };
+  return { layout, ledger: await authorizedLedger(layout) };
 }
 
 async function advanceToFinalizing(ledger: Awaited<ReturnType<typeof openLedger>>): Promise<void> {
@@ -39,8 +46,13 @@ async function advanceToFinalizing(ledger: Awaited<ReturnType<typeof openLedger>
   }
 }
 
+function checkpointValue(value: object): Checkpoint {
+  const { digest: _digest, ...content } = value as Record<string, unknown>;
+  return { ...content, digest: sha256Hex(canonicalJsonBytes(content)) } as unknown as Checkpoint;
+}
+
 function checkpointFor(loopId: string, status: "PAUSED" | "NON_CONVERGENT" = "PAUSED") {
-  return {
+  return checkpointValue({
     schema_version: 1,
     loop_id: loopId,
     sequence: 1,
@@ -52,7 +64,7 @@ function checkpointFor(loopId: string, status: "PAUSED" | "NON_CONVERGENT" = "PA
     blocker: status === "NON_CONVERGENT" ? "Transition budget exhausted." : "Waiting for input.",
     resume_entry: "Resume loop-ledger-001.",
     digest: digest("b"),
-  };
+  });
 }
 
 function handoffFor(loopId: string) {
@@ -90,7 +102,7 @@ function handoffFor(loopId: string) {
 test("ledger transactions validate artifacts, advance CAS, and hash canonical events", async (t) => {
   const { layout, ledger } = await createLedger(t);
   const expected = await ledger.cursor();
-  const checkpoint = {
+  const checkpoint = checkpointValue({
     schema_version: 1,
     loop_id: "loop-ledger-001",
     sequence: 1,
@@ -102,21 +114,19 @@ test("ledger transactions validate artifacts, advance CAS, and hash canonical ev
     blocker: "Waiting for input.",
     resume_entry: "Resume loop-ledger-001.",
     digest: digest("b"),
-  };
-
-  const committed = await ledger.transact("CHECKPOINT", expected, async (transactionId) => {
-    assert.match(transactionId, /^[0-9a-f-]{36}$/u);
-    return checkpoint;
   });
+
+  const committed = await ledger.commitCheckpoint(expected, checkpoint);
+  assert.match(committed.transactionId, /^[0-9a-f-]{36}$/u);
   assert.deepEqual(committed.artifact, checkpoint);
-  assert.equal(committed.cursor.sequence, 2);
+  assert.equal(committed.cursor.sequence, expected.sequence + 2);
   await assert.rejects(
-    ledger.transact("CHECKPOINT", expected, async () => checkpoint),
+    ledger.commitCheckpoint(expected, checkpoint),
     (error: unknown) => String(error).includes("CAS_MISMATCH"),
   );
 
   const lines = (await readFile(layout.eventsJsonl, "utf8")).trimEnd().split("\n").map((line) => JSON.parse(line));
-  assert.deepEqual(lines.map((event) => event.type), ["CHECKPOINT_INTENT", "CHECKPOINT_COMMIT"]);
+  assert.deepEqual(lines.map((event) => event.type), [...initialEvents, "CHECKPOINT_INTENT", "CHECKPOINT_COMMIT"]);
   let previousHash = digest("0");
   for (const event of lines) {
     const { hash, ...withoutHash } = event;
@@ -133,21 +143,21 @@ test("ledger transactions validate artifacts, advance CAS, and hash canonical ev
 test("schema-invalid pending artifacts never receive a COMMIT event", async (t) => {
   const { layout, ledger } = await createLedger(t);
   await assert.rejects(
-    ledger.transact("CHECKPOINT", await ledger.cursor(), async () => ({ schema_version: 1, loop_id: "loop-ledger-001" })),
+    ledger.transact("EVIDENCE", await ledger.cursor(), async () => ({ schema_version: 1, loop_id: "loop-ledger-001" })),
     (error: unknown) => String(error).includes("SCHEMA_INVALID"),
   );
   const events = (await readFile(layout.eventsJsonl, "utf8")).trimEnd().split("\n").map((line) => JSON.parse(line));
-  assert.deepEqual(events.map((event) => event.type), ["CHECKPOINT_INTENT"]);
+  assert.deepEqual(events.map((event) => event.type), [...initialEvents, "EVIDENCE_INTENT"]);
   const report = await ledger.recover();
   assert.equal(report.abandonedTransactions.length, 1);
 });
 
 test("replay permits a committed transaction after an abandoned Intent", async (t) => {
   const { ledger } = await createLedger(t);
-  const checkpoint = {
+  const checkpoint = checkpointValue({
     schema_version: 1,
     loop_id: "loop-ledger-001",
-    sequence: 2,
+    sequence: 1,
     phase: "NEW",
     status: "PAUSED",
     source_head_sha: "a".repeat(40),
@@ -156,24 +166,23 @@ test("replay permits a committed transaction after an abandoned Intent", async (
     blocker: "Waiting for input.",
     resume_entry: "Resume loop-ledger-001.",
     digest: digest("c"),
-  };
+  });
 
   await assert.rejects(
-    ledger.transact("CHECKPOINT", await ledger.cursor(), async () => ({ schema_version: 1 })),
+    ledger.transact("EVIDENCE", await ledger.cursor(), async () => ({ schema_version: 1 })),
     (error: unknown) => String(error).includes("SCHEMA_INVALID"),
   );
   await ledger.recover();
-  await ledger.transact("CHECKPOINT", await ledger.cursor(), async () => checkpoint);
+  await ledger.commitCheckpoint(await ledger.cursor(), checkpoint);
   const before = await ledger.snapshot();
   const report = await ledger.recover();
-  assert.equal(report.committedTransactions.length, 1);
+  assert.equal(report.committedTransactions.length, 3);
   assert.deepEqual(await ledger.snapshot(), before);
 });
 
-test("Schema-valid pending artifacts still enforce English machine narrative", async (t) => {
+test("checkpoint user narrative accepts Chinese without weakening machine fields", async (t) => {
   const { ledger } = await createLedger(t);
-  await assert.rejects(
-    ledger.transact("CHECKPOINT", await ledger.cursor(), async () => ({
+  const committed = await ledger.commitCheckpoint(await ledger.cursor(), checkpointValue({
       schema_version: 1,
       loop_id: "loop-ledger-001",
       sequence: 1,
@@ -185,9 +194,8 @@ test("Schema-valid pending artifacts still enforce English machine narrative", a
       blocker: "等待输入",
       resume_entry: "Resume loop-ledger-001.",
       digest: digest("d"),
-    })),
-    /blocker/,
-  );
+    }));
+  assert.equal(committed.artifact.blocker, "等待输入");
 });
 
 test("workflow transitions enforce overlays, cancellation, non-convergence, and closed terminals", async (t) => {
@@ -203,20 +211,20 @@ test("workflow transitions enforce overlays, cancellation, non-convergence, and 
   );
   snapshot = await ledger.transition("ORIENTING", "ACTIVE", await ledger.cursor());
   snapshot = await ledger.transition("CONTRACTED", "ACTIVE", await ledger.cursor());
-  await ledger.transact("CHECKPOINT", await ledger.cursor(), async () => ({
+  const nonConvergent = await ledger.commitCheckpoint(await ledger.cursor(), checkpointValue({
     ...checkpointFor("loop-ledger-001", "NON_CONVERGENT"),
     phase: "CONTRACTED",
   }));
-  snapshot = await ledger.transition("CONTRACTED", "NON_CONVERGENT", await ledger.cursor());
+  snapshot = nonConvergent.snapshot;
   assert.deepEqual([snapshot.phase, snapshot.status], ["CONTRACTED", "NON_CONVERGENT"]);
   await assert.rejects(
     ledger.transition("PLANNED", "ACTIVE", await ledger.cursor()),
     (error: unknown) => String(error).includes("NON_CONVERGENT"),
   );
 
-  const cancelledRoot = await mkdtemp(join(tmpdir(), "pi-ledger-cancel-"));
+  const cancelledRoot = await mkdtemp(join(tmpdir(), "pai-ledger-cancel-"));
   t.after(() => rm(cancelledRoot, { recursive: true, force: true }));
-  const cancelled = await openLedger(resolveLayout(cancelledRoot, parseLoopId("loop-cancel-001")));
+  const cancelled = await authorizedLedger(resolveLayout(cancelledRoot, parseLoopId("loop-cancel-001")));
   const terminal = await cancelled.transition("CANCELLED", "CANCELLED", await cancelled.cursor());
   assert.deepEqual([terminal.phase, terminal.status], ["CANCELLED", "CANCELLED"]);
   await assert.rejects(
@@ -237,6 +245,9 @@ test("HANDOFF_READY plus COMPLETE is closed and requires the workflow edge", asy
   await ledger.transact("HANDOFF", await ledger.cursor(), async () => handoffFor("loop-ledger-001"));
   const complete = await ledger.transition("HANDOFF_READY", "COMPLETE", await ledger.cursor());
   assert.deepEqual([complete.phase, complete.status], ["HANDOFF_READY", "COMPLETE"]);
+  let bootstrapCalls = 0;
+  await assert.rejects(ledger.transact("BOOTSTRAP", await ledger.cursor(), async () => { bootstrapCalls++; return {}; }));
+  assert.equal(bootstrapCalls, 0, "completed Loops never replay Bootstrap writers");
   await assert.rejects(
     ledger.transition("HANDOFF_READY", "COMPLETE", await ledger.cursor()),
     (error: unknown) => String(error).includes("INVALID_TRANSITION"),
@@ -310,11 +321,16 @@ test("transaction admission rejects every Schema family that carries another loo
 
   for (const [index, [kind, artifact]] of fixtures.entries()) {
     await t.test(`${kind} cross-Loop artifact`, async (subtest) => {
-      const root = await mkdtemp(join(tmpdir(), `pi-ledger-cross-loop-${index}-`));
+      const root = await mkdtemp(join(tmpdir(), `pai-ledger-cross-loop-${index}-`));
       subtest.after(() => rm(root, { recursive: true, force: true }));
-      const ledger = await openLedger(resolveLayout(root, parseLoopId(`loop-cross-${index}`)));
+      const layout = resolveLayout(root, parseLoopId(`loop-cross-${index}`));
+      let ledger;
+      if (kind === "BOOTSTRAP") {
+        await assert.rejects(initializeLoop({ workspace: root, loopId: layout.loopId, task: "Ledger test", request: { prompt: "$loop-engineering implement ledger tests" }, ledgerOptions: { fault: point => { if (point === "before-intent-append") throw new Error("before bootstrap"); } } }));
+        ledger = await openLedger(layout);
+      } else ledger = await authorizedLedger(layout);
       await assert.rejects(
-        ledger.transact(kind, await ledger.cursor(), async () => artifact),
+        kind === "CHECKPOINT" ? ledger.commitCheckpoint(await ledger.cursor(), artifact as Checkpoint) : ledger.transact(kind, await ledger.cursor(), async () => artifact),
         (error: unknown) => String(error).includes("SCHEMA_INVALID"),
       );
     });
@@ -323,17 +339,17 @@ test("transaction admission rejects every Schema family that carries another loo
 
 test("recovery rejects a digest-consistent committed artifact for another Loop", async (t) => {
   const { layout, ledger } = await createLedger(t);
-  const committed = await ledger.transact("CHECKPOINT", await ledger.cursor(), async () => checkpointFor("loop-ledger-001"));
+  const committed = await ledger.commitCheckpoint(await ledger.cursor(), checkpointValue({ ...checkpointFor("loop-ledger-001"), phase: "NEW" }));
   const envelope = JSON.parse(await readFile(committed.artifactPath, "utf8")) as Record<string, unknown> & { artifact: Record<string, unknown> };
   envelope.artifact = { ...envelope.artifact, loop_id: "loop-other-001" };
   await atomicWriteJson(committed.artifactPath, envelope);
 
   const events = (await readFile(layout.eventsJsonl, "utf8")).trimEnd().split("\n").map((line) => JSON.parse(line));
-  const intent = events[0];
-  const commit = { ...events[1], payload: { ...events[1].payload, data_digest: sha256Hex(canonicalJsonBytes(envelope)) } };
+  const intent = events.at(-2);
+  const commit = { ...events.at(-1), payload: { ...events.at(-1).payload, data_digest: sha256Hex(canonicalJsonBytes(envelope)) } };
   const { hash: _oldHash, ...withoutHash } = commit;
   commit.hash = sha256Hex(Buffer.concat([Buffer.from(intent.hash, "utf8"), Buffer.from(canonicalJsonBytes(withoutHash))]));
-  await writeFile(layout.eventsJsonl, Buffer.concat([Buffer.from(canonicalJsonBytes(intent)), Buffer.from(canonicalJsonBytes(commit))]));
+  await writeFile(layout.eventsJsonl, Buffer.concat([...events.slice(0, -2).map(event => Buffer.from(canonicalJsonBytes(event))), Buffer.from(canonicalJsonBytes(intent)), Buffer.from(canonicalJsonBytes(commit))]));
   const snapshot = await ledger.snapshot();
   await atomicWriteJson(layout.loopJson, { ...snapshot, last_event_hash: commit.hash });
 
@@ -348,30 +364,30 @@ test("NON_CONVERGENT requires a committed matching checkpoint", async (t) => {
     (error: unknown) => String(error).includes("INVALID_TRANSITION"),
   );
 
-  const root = await mkdtemp(join(tmpdir(), "pi-ledger-nonconvergent-checkpoint-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-ledger-nonconvergent-checkpoint-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const withCheckpoint = await openLedger(resolveLayout(root, parseLoopId("loop-nonconvergent-checkpoint")));
+  const withCheckpoint = await authorizedLedger(resolveLayout(root, parseLoopId("loop-nonconvergent-checkpoint")));
   await withCheckpoint.transition("ORIENTING", "ACTIVE", await withCheckpoint.cursor());
-  await withCheckpoint.transact("CHECKPOINT", await withCheckpoint.cursor(), async () => ({
+  const committed = await withCheckpoint.commitCheckpoint(await withCheckpoint.cursor(), checkpointValue({
     ...checkpointFor("loop-nonconvergent-checkpoint", "NON_CONVERGENT"),
   }));
-  const terminal = await withCheckpoint.transition("ORIENTING", "NON_CONVERGENT", await withCheckpoint.cursor());
+  const terminal = committed.snapshot;
   assert.equal(terminal.status, "NON_CONVERGENT");
 });
 
 test("HANDOFF_READY plus COMPLETE requires a committed matching Handoff digest", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pi-ledger-handoff-required-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-ledger-handoff-required-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const withoutHandoff = await openLedger(resolveLayout(root, parseLoopId("loop-handoff-required")));
+  const withoutHandoff = await authorizedLedger(resolveLayout(root, parseLoopId("loop-handoff-required")));
   await advanceToFinalizing(withoutHandoff);
   await assert.rejects(
     withoutHandoff.transition("HANDOFF_READY", "COMPLETE", await withoutHandoff.cursor()),
     (error: unknown) => String(error).includes("INVALID_TRANSITION"),
   );
 
-  const completeRoot = await mkdtemp(join(tmpdir(), "pi-ledger-handoff-committed-"));
+  const completeRoot = await mkdtemp(join(tmpdir(), "pai-ledger-handoff-committed-"));
   t.after(() => rm(completeRoot, { recursive: true, force: true }));
-  const withHandoff = await openLedger(resolveLayout(completeRoot, parseLoopId("loop-handoff-committed")));
+  const withHandoff = await authorizedLedger(resolveLayout(completeRoot, parseLoopId("loop-handoff-committed")));
   await advanceToFinalizing(withHandoff);
   const handoff = handoffFor("loop-handoff-committed");
   const committed = await withHandoff.transact("HANDOFF", await withHandoff.cursor(), async () => handoff);
@@ -381,7 +397,7 @@ test("HANDOFF_READY plus COMPLETE requires a committed matching Handoff digest",
 });
 
 test("new-ledger initialization holds the fenced boundary and cannot race an overwrite", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pi-ledger-init-race-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-ledger-init-race-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const layout = resolveLayout(root, parseLoopId("loop-init-race"));
   const clock = new ManualClock();
@@ -390,7 +406,7 @@ test("new-ledger initialization holds the fenced boundary and cannot race an ove
   let signalEntered: (() => void) | undefined;
   const entered = new Promise<void>((resolvePromise) => { signalEntered = resolvePromise; });
   let paused = false;
-  const first = openLedger(layout, {
+  const first = initializeLoop({ workspace: root, loopId: layout.loopId, task: "Ledger race", request: { prompt: "$loop-engineering implement ledger race" }, ledgerOptions: {
     clock,
     fault: async (point) => {
       if (point !== "before-snapshot-replace" || paused) return;
@@ -398,24 +414,24 @@ test("new-ledger initialization holds the fenced boundary and cannot race an ove
       signalEntered?.();
       await initializationGate;
     },
-  });
+  } });
 
   const outcome = await Promise.race([
     entered.then(() => "ENTERED" as const),
     first.then(() => "COMPLETED_WITHOUT_FENCE" as const),
   ]);
   assert.equal(outcome, "ENTERED");
-  const guardOwner = JSON.parse(await readFile(join(dirname(layout.loopRoot), ".pi-loop-fence.lock", "owner.json"), "utf8")) as { nonce: string };
+  const guardOwner = JSON.parse(await readFile(join(dirname(layout.loopRoot), ".pi-fence.lock", "owner.json"), "utf8")) as { nonce: string };
   clock.advance(25 * 60 * 60 * 1_000);
   await assert.rejects(
     reconcileLockGuard({ target: layout.loopRoot, expectedNonce: guardOwner.nonce, clock }),
     (error: unknown) => String(error).includes("LOCK_BUSY"),
   );
   const contenderScript = `
-    const { openLedger } = await import(process.env.PI_LEDGER_MODULE);
-    const { parseLoopId, resolveLayout } = await import(process.env.PI_PATHS_MODULE);
+    const { openLedger } = await import(process.env.PAI_LEDGER_MODULE);
+    const { parseLoopId, resolveLayout } = await import(process.env.PAI_PATHS_MODULE);
     try {
-      await openLedger(resolveLayout(process.env.PI_WORKSPACE_ROOT, parseLoopId("loop-init-race")));
+      await openLedger(resolveLayout(process.env.PAI_WORKSPACE_ROOT, parseLoopId("loop-init-race")));
       process.send({ status: "UNEXPECTED_OPEN" });
     } catch (error) {
       process.send({ status: error.code ?? "UNKNOWN" });
@@ -425,9 +441,9 @@ test("new-ledger initialization holds the fenced boundary and cannot race an ove
   const contender = spawn(process.execPath, ["--input-type=module", "--eval", contenderScript], {
     env: {
       ...process.env,
-      PI_LEDGER_MODULE: new URL("../../src/core/ledger.js", import.meta.url).href,
-      PI_PATHS_MODULE: new URL("../../src/core/paths.js", import.meta.url).href,
-      PI_WORKSPACE_ROOT: root,
+      PAI_LEDGER_MODULE: new URL("../../src/core/ledger.js", import.meta.url).href,
+      PAI_PATHS_MODULE: new URL("../../src/core/paths.js", import.meta.url).href,
+      PAI_WORKSPACE_ROOT: root,
     },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
     windowsHide: true,
@@ -436,11 +452,12 @@ test("new-ledger initialization holds the fenced boundary and cannot race an ove
   const contenderMessage = await new Promise<{ status: string }>((resolvePromise, rejectPromise) => {
     contender.once("message", (message) => resolvePromise(message as { status: string }));
     contender.once("error", rejectPromise);
+    contender.once("exit", code => rejectPromise(new Error(`Contender exited without a result: ${code}`)));
   });
   assert.equal(contenderMessage.status, "RECONCILE_REQUIRED");
   if (contender.exitCode === null) await once(contender, "exit");
   releaseInitialization?.();
-  const ledger = await first;
+  const { ledger } = await first;
   await ledger.transition("ORIENTING", "ACTIVE", await ledger.cursor());
   assert.equal((await (await openLedger(layout, { clock })).snapshot()).phase, "ORIENTING");
 });

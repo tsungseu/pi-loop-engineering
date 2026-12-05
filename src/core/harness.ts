@@ -19,6 +19,12 @@ import type {
 } from "../contracts/harness.js";
 import { canonicalJsonBytes } from "./atomic-json.js";
 import type { LoopLedger } from "./ledger.js";
+import { assertCurrentLoopAuthority } from "./activation.js";
+import { assertPlanRevisionForSeal, withPlanRevisionControl } from "./plan-revision.js";
+import { assertJointReviewPassed } from "./review-rounds.js";
+import { readProjectPolicy } from "./project-policy.js";
+import { readPersistedRisk } from "./review.js";
+import { resolveLayout } from "./paths.js";
 import { validateSchema } from "./schema.js";
 
 export interface H0Input {
@@ -48,7 +54,7 @@ export interface H1Input {
   budgets: HarnessBudgets;
   stopRules: readonly string[];
   resultSchemas: readonly string[];
-  planReview: "PASSED" | "REQUIRED_NOT_PASSED";
+  reviewBinding?: { workspace: string; gateId: string };
 }
 
 export interface HarnessFacts {
@@ -211,14 +217,16 @@ function byField<T>(select: (value: T) => string): (left: T, right: T) => number
   };
 }
 
-export async function sealH1(input: H1Input, ledger: LoopLedger): Promise<H1Harness> {
-  if (input.planReview !== "PASSED") {
-    throw new LoopError("HARNESS_REQUIRED", "An execution Harness requires a passed Plan Review before sealing.", {
-      plan_review: input.planReview,
-    });
+async function sealH1Locked(input: H1Input, ledger: LoopLedger): Promise<H1Harness> {
+  if (!input.reviewBinding) {
+    throw new LoopError("HARNESS_REQUIRED", "An execution Harness requires persisted independent joint Plan Review receipts.");
   }
   validateEnvironmentDag(input.environmentGates);
+  await assertPlanRevisionForSeal(input.reviewBinding.workspace, input);
 
+  const policy = await readProjectPolicy(resolveLayout(input.reviewBinding.workspace));
+  const persistedRisk = await readPersistedRisk(input.reviewBinding.workspace, input.loopId);
+  const highRisk = policy?.risk_class === "HIGH" || persistedRisk === "HIGH" || input.environmentGates.some((gate) => PHYSICAL_NODES.has(gate.node));
   const expected = await ledger.cursor();
   const committed = await ledger.transact("HARNESS", expected, async () => {
     const snapshot = await ledger.snapshot();
@@ -227,6 +235,13 @@ export async function sealH1(input: H1Input, ledger: LoopLedger): Promise<H1Harn
         phase: snapshot.phase,
       });
     }
+    if (snapshot.loop_id !== input.loopId || ["COMPLETE", "CANCELLED", "NON_CONVERGENT"].includes(snapshot.status)) throw new LoopError("HARNESS_REQUIRED", "The Harness must belong to the current open Loop.");
+    await assertJointReviewPassed({
+      workspace: input.reviewBinding!.workspace, loopId: input.loopId,
+      gateId: input.reviewBinding!.gateId, gate: "PLAN", subjectDigest: input.planDigest,
+      acceptance: input.acceptance,
+      minimumRisk: highRisk ? "HIGH" : "LOW",
+    });
     const revision = (snapshot.current_harness_revision ?? 0) + 1;
     const content = {
       schema_version: 1 as const,
@@ -465,4 +480,10 @@ export function assertFinalizeGates(gates: readonly GateRequirement[], evidence:
       }
     }
   }
+}
+
+export async function sealH1(input: H1Input, ledger: LoopLedger): Promise<H1Harness> {
+  if (!input.reviewBinding) throw new LoopError("HARNESS_REQUIRED", "An execution Harness requires persisted independent joint Plan Review receipts.");
+  await assertCurrentLoopAuthority(input.reviewBinding.workspace, input.loopId);
+  return withPlanRevisionControl(input.reviewBinding.workspace, input.loopId, async () => sealH1Locked(input, ledger));
 }

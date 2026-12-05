@@ -1,3 +1,8 @@
+import { recordFixtureReview } from "../helpers/real-evidence.js";
+import { finalReviewSubject } from "../../src/core/handoff.js";
+import { fixtureH0 as forgeH0 } from "../helpers/real-evidence.js";
+import { withActivation } from "../helpers/activation-fixture.js";
+import { sealFixtureH1, registerFixtureEvidence } from "../helpers/real-evidence.js";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -9,7 +14,6 @@ import { promisify } from "node:util";
 import { sha256Hex, type Digest } from "../../src/contracts/domain.js";
 import type { FinalHandoff } from "../../src/contracts/release.js";
 import { canonicalJsonBytes } from "../../src/core/atomic-json.js";
-import { forgeH0, sealH1 } from "../../src/core/harness.js";
 import { observeHandoffFreshnessFacts } from "../../src/core/handoff.js";
 import { openLedger } from "../../src/core/ledger.js";
 import { parseLoopId, resolveLayout } from "../../src/core/paths.js";
@@ -43,7 +47,7 @@ function childEnvironment(): NodeJS.ProcessEnv {
 
 function runDist(args: readonly string[]): Promise<DistResult> {
   return new Promise((resolvePromise) => {
-    const child = spawn(process.execPath, [join(repositoryRoot, "dist", "cli", "loopctl.js"), ...args], {
+    const child = spawn(process.execPath, [join(process.env.PAI_TEST_CLI_ROOT ?? join(repositoryRoot, "dist"), "cli", "loopctl.js"), ...withActivation(args)], {
       cwd: repositoryRoot,
       env: childEnvironment(),
       stdio: ["ignore", "pipe", "pipe"],
@@ -59,7 +63,7 @@ function runDist(args: readonly string[]): Promise<DistResult> {
 }
 
 async function workspace(t: { after(fn: () => unknown): void }): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "pi-finalize-cli-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-finalize-cli-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }
@@ -90,7 +94,7 @@ async function seedGitWorkspace(root: string): Promise<void> {
   await writeFile(join(root, "src", "target.ts"), "export const target = 1;\n", "utf8");
   await execFileAsync("git", ["-C", root, "add", "."], { env: childEnvironment() });
   await execFileAsync("git", [
-    "-C", root, "-c", "user.name=PI Tests", "-c", "user.email=pi@example.invalid",
+    "-C", root, "-c", "user.name=PAI Tests", "-c", "user.email=pai@example.invalid",
     "commit", "-m", "seed",
   ], { env: childEnvironment() });
 }
@@ -99,7 +103,7 @@ async function writeProjectPolicy(root: string): Promise<Digest> {
   const layout = resolveLayout(root);
   await mkdir(layout.stateRoot, { recursive: true });
   const content = {
-    schema_version: 1 as const,
+    schema_version: 2 as const,
     risk_class: "LOW" as const,
     included_paths: ["src/**"],
     excluded_paths: [] as string[],
@@ -168,7 +172,7 @@ async function prepareFinalizingLoop(root: string): Promise<{
     artifact_manifest_digest: digest("8"),
     result: "PASS",
   };
-  const h1 = await sealH1({
+  const h1 = await sealFixtureH1(root, {
     loopId: parseLoopId(loopId),
     objective: "Ship a bounded change.",
     acceptance: ["Tests pass."],
@@ -201,9 +205,8 @@ async function prepareFinalizingLoop(root: string): Promise<{
     budgets: { attempts: 3, reviews: 2, transitions: 20 },
     stopRules: ["Stop on drift."],
     resultSchemas: ["agent-result"],
-    planReview: "PASSED",
   }, ledger);
-  evidenceRecord.h1_digest = h1.digest;
+  Object.assign(evidenceRecord, await registerFixtureEvidence(root, parseLoopId(loopId), h1));
   for (const phase of ["IMPLEMENTING", "VERIFYING", "REVIEWING", "FINALIZING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
   }
@@ -211,7 +214,9 @@ async function prepareFinalizingLoop(root: string): Promise<{
   const observation = await observeHandoffFreshnessFacts(root, parseLoopId(loopId));
   assert.equal(observation.kind, "OBSERVED", observation.kind === "UNKNOWN" ? observation.reason : "");
   const facts = observation.facts;
+  await recordFixtureReview({ workspace: root, loopId: parseLoopId(loopId), gateId: "final-fixture", gate: "FINAL_INTEGRATED", subject: finalReviewSubject({ h1, ...facts }), implementerActors: ["worker"] });
   const request = {
+    review_gate_id: "final-fixture",
     loop_id: loopId,
     actor_role: "worker",
     source_head_sha: facts.sourceHeadSha,
@@ -312,7 +317,7 @@ test("loopctl status reports MEDIUM review gates after verdict records risk", as
   assert.deepEqual(JSON.parse(after.stdout).reviewGates, [...requiredReviewGates("MEDIUM")]);
 });
 
-test("loopctl verdict NON_CONVERGENT writes a Checkpoint and sets NON_CONVERGENT status", async (t) => {
+test("loopctl verdict rejects caller gate claims without recorded joint review", async (t) => {
   const root = await workspace(t);
   const started = JSON.parse((await runDist(["start", "--workspace", root, "--task", "Non convergent"])).stdout);
   const loopId = started.loop_id as string;
@@ -331,14 +336,11 @@ test("loopctl verdict NON_CONVERGENT writes a Checkpoint and sets NON_CONVERGENT
   }));
   const result = await runDist(["verdict", "--workspace", root, "--request", verdictPath]);
   assert.equal(result.exitCode, 0, result.stderr);
-  assert.equal(JSON.parse(result.stdout).kind, "NON_CONVERGENT");
+  assert.equal(JSON.parse(result.stdout).kind, "BLOCKED");
   const snapshot = JSON.parse(await readFile(layout.loopJson, "utf8"));
-  assert.equal(snapshot.status, "NON_CONVERGENT");
+  assert.equal(snapshot.status, "ACTIVE");
   assert.equal(snapshot.phase, "ORIENTING");
-  const checkpoints = await readdir(layout.checkpointsRoot);
-  assert.equal(checkpoints.includes("1.json"), true);
-  const checkpoint = JSON.parse(await readFile(join(layout.checkpointsRoot, "1.json"), "utf8"));
-  assert.equal(checkpoint.status, "NON_CONVERGENT");
+
 });
 
 test("loopctl status reports ABSENT for orphan handoff.json without ledger digest", async (t) => {

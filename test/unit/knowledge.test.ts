@@ -1,19 +1,23 @@
+import { ensureFixtureAuthority } from "../helpers/real-evidence.js";
+import { fixtureH0 as forgeH0 } from "../helpers/real-evidence.js";
+import { sealFixtureH1, realFinalizeInput } from "../helpers/real-evidence.js";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import test, { type TestContext } from "node:test";
 import { sha256Hex, type Digest, type LoopId } from "../../src/contracts/domain.js";
-import type { EvidenceRecord, H0Harness, H1Harness } from "../../src/contracts/harness.js";
+import type { CommandEvidenceRecord, H0Harness, H1Harness } from "../../src/contracts/harness.js";
 import type { FinalHandoff, KnowledgeProposal, ReleaseRecord } from "../../src/contracts/release.js";
 import { canonicalJsonBytes } from "../../src/core/atomic-json.js";
-import { forgeH0, sealH1, type H1Input } from "../../src/core/harness.js";
+import { type H1Input } from "../../src/core/harness.js";
 import {
   finalizeHandoff,
   type FinalizeInput,
 } from "../../src/core/handoff.js";
 import {
-  buildProposal,
+  buildProposal as rawBuildProposal,
+  type ProposalInput,
   collectKnowledgeSources,
   markProposalApplied,
   readProposal,
@@ -22,6 +26,15 @@ import {
 import { openLedger, type LoopLedger } from "../../src/core/ledger.js";
 import { parseLoopId, resolveLayout, type LoopLayout } from "../../src/core/paths.js";
 import { recordVerdict } from "../../src/core/review.js";
+
+// Legacy lifecycle scenarios now provide real v2 content; missing-content rejection is tested separately.
+async function buildProposal(input: ProposalInput) {
+  const verified = await collectKnowledgeSources({ workspace: input.workspace, loopIds: input.observations.map((source) => source.loop_id) });
+  return rawBuildProposal({ ...input, content: input.content ?? { lesson: `Verify source commitments before knowledge reuse (${input.proposal_id ?? "fixture"}).`,
+    context: "This fixture finalizes an executed source before building knowledge.", applicability: ["Completed source reuse"],
+    counterexamples: ["An active Loop is not a completed source."], suggested_change: "Require verified Handoff and raw evidence before proposal creation.",
+    evidence_refs: [...new Map(verified.map((source) => [source.loop_id, source])).values()].map((source) => ({ loop_id: source.loop_id, kind: "HANDOFF" as const, id: source.loop_id, digest: source.handoff_digest })) } });
+}
 
 const digest = (character: string): Digest => character.repeat(64) as Digest;
 
@@ -52,9 +65,11 @@ async function snapshotDirectory(root: string): Promise<DirectorySnapshot> {
   return entries;
 }
 
-function evidence(id: string): EvidenceRecord {
+function evidence(id: string): CommandEvidenceRecord {
   return {
     schema_version: 1,
+    kind: "COMMAND",
+    scope: "SOURCE_STATIC",
     evidence_id: id,
     loop_id: parseLoopId("loop-placeholder"),
     work_item_id: "work-1",
@@ -121,14 +136,14 @@ function executionInput(loopId: LoopId): H1Input {
     budgets: { attempts: 3, reviews: 2, transitions: 20 },
     stopRules: ["Stop on drift."],
     resultSchemas: ["agent-result"],
-    planReview: "PASSED",
   };
 }
 
 async function activeContext(t: TestContext, loopId: LoopId): Promise<{ root: string; layout: LoopLayout }> {
-  const root = await mkdtemp(join(tmpdir(), "pi-knowledge-active-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-knowledge-active-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const layout = resolveLayout(root, loopId);
+  await ensureFixtureAuthority(layout.workspaceRoot, layout.loopId);
   await openLedger(layout);
   return { root, layout };
 }
@@ -143,9 +158,10 @@ async function completedContext(t: TestContext, loopId: LoopId, residualRisks: r
   h1: H1Harness;
   handoff: FinalHandoff;
 }> {
-  const root = await mkdtemp(join(tmpdir(), "pi-knowledge-done-"));
+  const root = await mkdtemp(join(tmpdir(), "pai-knowledge-done-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const layout = resolveLayout(root, loopId);
+  await ensureFixtureAuthority(layout.workspaceRoot, layout.loopId);
   const ledger = await openLedger(layout);
   for (const phase of ["ORIENTING", "CONTRACTED", "PLANNED", "HARNESSING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
@@ -159,7 +175,7 @@ async function completedContext(t: TestContext, loopId: LoopId, residualRisks: r
     exploreCapabilities: ["native-search"],
     networkClass: "DISABLED",
   });
-  const h1 = await sealH1(executionInput(loopId), ledger);
+  const h1 = await sealFixtureH1(root, executionInput(loopId), ledger);
   for (const phase of ["IMPLEMENTING", "VERIFYING", "REVIEWING", "FINALIZING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
   }
@@ -207,7 +223,7 @@ async function completedContext(t: TestContext, loopId: LoopId, residualRisks: r
     },
     dispatchConsistent: true,
   };
-  const handoff = await finalizeHandoff(finalizeInput);
+  const handoff = await finalizeHandoff(await realFinalizeInput(finalizeInput));
   return { root, layout, ledger, h0, h1, handoff };
 }
 
@@ -261,6 +277,7 @@ test("one observation is PROVISIONAL and proposal cannot modify production", asy
   const activeLoop = parseLoopId("loop-active-impl");
   const { root, handoff } = await completedContext(t, sourceLoop);
   const activeLayout = resolveLayout(root, activeLoop);
+  await ensureFixtureAuthority(activeLayout.workspaceRoot, activeLayout.loopId);
   await openLedger(activeLayout);
 
   const observations = await collectKnowledgeSources({ workspace: root, loopIds: [sourceLoop] });
@@ -281,7 +298,7 @@ test("one observation is PROVISIONAL and proposal cannot modify production", asy
       proposalId: proposal.proposal_id,
       implementationLoopId: activeLoop,
     }),
-    /completed implementation Loop/i,
+    /completed implementation Loop|committed Bootstrap/i,
   );
 });
 
@@ -324,6 +341,7 @@ test("multi-loop observations enter REVIEW_PENDING and APPROVED does not edit pr
   const { root: rootA, handoff: handoffA } = await completedContext(t, first);
   // Build second completed Loop inside the same workspace.
   const layoutB = resolveLayout(rootA, second);
+  await ensureFixtureAuthority(layoutB.workspaceRoot, layoutB.loopId);
   const ledgerB = await openLedger(layoutB);
   for (const phase of ["ORIENTING", "CONTRACTED", "PLANNED", "HARNESSING"] as const) {
     await ledgerB.transition(phase, "ACTIVE", await ledgerB.cursor());
@@ -337,7 +355,7 @@ test("multi-loop observations enter REVIEW_PENDING and APPROVED does not edit pr
     exploreCapabilities: ["native-search"],
     networkClass: "DISABLED",
   });
-  const h1 = await sealH1(executionInput(second), ledgerB);
+  const h1 = await sealFixtureH1(rootA, executionInput(second), ledgerB);
   for (const phase of ["IMPLEMENTING", "VERIFYING", "REVIEWING", "FINALIZING"] as const) {
     await ledgerB.transition(phase, "ACTIVE", await ledgerB.cursor());
   }
@@ -348,7 +366,7 @@ test("multi-loop observations enter REVIEW_PENDING and APPROVED does not edit pr
     h1_digest: h1.digest,
     wave_input_digest: h1.wave_input_digest,
   };
-  await finalizeHandoff({
+  await finalizeHandoff(await realFinalizeInput({
     workspace: rootA,
     loopId: second,
     actorRole: "worker",
@@ -384,7 +402,7 @@ test("multi-loop observations enter REVIEW_PENDING and APPROVED does not edit pr
       evidence: [evidenceRecord],
     },
     dispatchConsistent: true,
-  });
+  }));
 
   const observations = await collectKnowledgeSources({ workspace: rootA, loopIds: [first, second] });
   assert.equal(observations.length, 2);
@@ -400,7 +418,7 @@ test("multi-loop observations enter REVIEW_PENDING and APPROVED does not edit pr
   const layout = resolveLayout(rootA);
   await mkdir(layout.stateRoot, { recursive: true });
   const policyContent = {
-    schema_version: 1 as const,
+    schema_version: 2 as const,
     risk_class: "LOW" as const,
     included_paths: ["src/**"],
     excluded_paths: [] as string[],
@@ -587,6 +605,7 @@ test("markProposalApplied requires completed implementation Loop that cites the 
 
   const implLoop = parseLoopId("loop-knowledge-apply-impl");
   const implLayout = resolveLayout(root, implLoop);
+  await ensureFixtureAuthority(implLayout.workspaceRoot, implLayout.loopId);
   const ledger = await openLedger(implLayout);
   for (const phase of ["ORIENTING", "CONTRACTED", "PLANNED", "HARNESSING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
@@ -600,7 +619,7 @@ test("markProposalApplied requires completed implementation Loop that cites the 
     exploreCapabilities: ["native-search"],
     networkClass: "DISABLED",
   });
-  const h1 = await sealH1(executionInput(implLoop), ledger);
+  const h1 = await sealFixtureH1(root, executionInput(implLoop), ledger);
   for (const phase of ["IMPLEMENTING", "VERIFYING", "REVIEWING", "FINALIZING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
   }
@@ -611,7 +630,7 @@ test("markProposalApplied requires completed implementation Loop that cites the 
     h1_digest: h1.digest,
     wave_input_digest: h1.wave_input_digest,
   };
-  await finalizeHandoff({
+  await finalizeHandoff(await realFinalizeInput({
     workspace: root,
     loopId: implLoop,
     actorRole: "worker",
@@ -647,7 +666,7 @@ test("markProposalApplied requires completed implementation Loop that cites the 
       evidence: [evidenceRecord],
     },
     dispatchConsistent: true,
-  });
+  }));
 
   const applied = await markProposalApplied({
     workspace: root,
@@ -658,7 +677,7 @@ test("markProposalApplied requires completed implementation Loop that cites the 
   assert.equal(applied.implementation_loop_id, implLoop);
 
   const typed: KnowledgeProposal = applied;
-  assert.equal(typed.schema_version, 1);
+  assert.equal(typed.schema_version, 2);
 });
 
 test("markProposalApplied rejects completed implementation Loop without proposal citation", async (t) => {
@@ -690,6 +709,7 @@ test("markProposalApplied rejects completed implementation Loop without proposal
 
   const implLoop = parseLoopId("loop-knowledge-cite-missing");
   const implLayout = resolveLayout(root, implLoop);
+  await ensureFixtureAuthority(implLayout.workspaceRoot, implLayout.loopId);
   const ledger = await openLedger(implLayout);
   for (const phase of ["ORIENTING", "CONTRACTED", "PLANNED", "HARNESSING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
@@ -703,7 +723,7 @@ test("markProposalApplied rejects completed implementation Loop without proposal
     exploreCapabilities: ["native-search"],
     networkClass: "DISABLED",
   });
-  const h1 = await sealH1(executionInput(implLoop), ledger);
+  const h1 = await sealFixtureH1(root, executionInput(implLoop), ledger);
   for (const phase of ["IMPLEMENTING", "VERIFYING", "REVIEWING", "FINALIZING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
   }
@@ -714,7 +734,7 @@ test("markProposalApplied rejects completed implementation Loop without proposal
     h1_digest: h1.digest,
     wave_input_digest: h1.wave_input_digest,
   };
-  await finalizeHandoff({
+  await finalizeHandoff(await realFinalizeInput({
     workspace: root,
     loopId: implLoop,
     actorRole: "worker",
@@ -750,7 +770,7 @@ test("markProposalApplied rejects completed implementation Loop without proposal
       evidence: [evidenceRecord],
     },
     dispatchConsistent: true,
-  });
+  }));
 
   await assert.rejects(
     markProposalApplied({
@@ -768,6 +788,7 @@ async function completeCitingImplLoop(
   proposalId: string,
 ): Promise<void> {
   const implLayout = resolveLayout(root, implLoop);
+  await ensureFixtureAuthority(implLayout.workspaceRoot, implLayout.loopId);
   const ledger = await openLedger(implLayout);
   for (const phase of ["ORIENTING", "CONTRACTED", "PLANNED", "HARNESSING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
@@ -781,7 +802,7 @@ async function completeCitingImplLoop(
     exploreCapabilities: ["native-search"],
     networkClass: "DISABLED",
   });
-  const h1 = await sealH1(executionInput(implLoop), ledger);
+  const h1 = await sealFixtureH1(root, executionInput(implLoop), ledger);
   for (const phase of ["IMPLEMENTING", "VERIFYING", "REVIEWING", "FINALIZING"] as const) {
     await ledger.transition(phase, "ACTIVE", await ledger.cursor());
   }
@@ -792,7 +813,7 @@ async function completeCitingImplLoop(
     h1_digest: h1.digest,
     wave_input_digest: h1.wave_input_digest,
   };
-  await finalizeHandoff({
+  await finalizeHandoff(await realFinalizeInput({
     workspace: root,
     loopId: implLoop,
     actorRole: "worker",
@@ -828,7 +849,7 @@ async function completeCitingImplLoop(
       evidence: [evidenceRecord],
     },
     dispatchConsistent: true,
-  });
+  }));
 }
 
 test("markProposalApplied rejects non-APPROVED proposal even with citing completed impl Loop", async (t) => {
@@ -902,6 +923,6 @@ test("markProposalApplied rejects drifted implementation Handoff vs ledger diges
       proposalId: approved.proposal_id,
       implementationLoopId: implLoop,
     }),
-    /STALE_HANDOFF|digest drifted/i,
+    /STALE_HANDOFF|digest drifted|content does not match its digest/i,
   );
 });

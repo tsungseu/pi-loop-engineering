@@ -1,6 +1,9 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { ActivationContext, ActivationResolution } from "../contracts/activation.js";
+import { readActivationRequest, requestIntent, resolveActivation } from "../core/activation.js";
 
 class UsageError extends Error {
   constructor(message: string, readonly details: Readonly<Record<string, unknown>> = {}) {
@@ -13,18 +16,17 @@ const USAGE_EXIT_CODE = 2;
 const UNKNOWN_EXIT_CODE = 1;
 
 const PLUGIN_ROOT = resolve(fileURLToPath(new URL(".", import.meta.url)), "..", "..");
-const DEFAULT_POLICY_PATH = resolve(PLUGIN_ROOT, "assets", "router", "trigger-policy.json");
+const DEFAULT_POLICY_PATH = [PLUGIN_ROOT, resolve(PLUGIN_ROOT, "..")].map((root) => resolve(root, "assets", "router", "trigger-policy.json")).find(existsSync) ?? resolve(PLUGIN_ROOT, "assets", "router", "trigger-policy.json");
 
-const EXACT_SKILL_RE = /(?<![\w-])\$(loop-engineering|status|release|knowledge-evolution)\b/iu;
-const LEGACY_COMMAND_NAMES = ["init", "run", "review", "learn", "superworkflows"] as const;
-const LEGACY_EXACT_RE = new RegExp(`(?<![\\w-])\\$(?:${LEGACY_COMMAND_NAMES.join("|")})\\b`, "iu");
-
-type SkillName = "loop-engineering" | "status" | "release" | "knowledge-evolution";
+type SkillName = "loop-engineering";
 type PhysicalAction = "forbidden" | "requires_authorization";
 
 export interface TriggerInput {
   prompt: string;
   policyPath?: string;
+  workspace?: string;
+  loopId?: string;
+  context?: ActivationContext;
 }
 
 export interface TriggerDecision {
@@ -107,194 +109,64 @@ function hasExternal(text: string, policy: TriggerPolicy): boolean {
   return signalHits.length > 0 || patterns.length > 0;
 }
 
-function decisionForExact(skill: SkillName, decision: string, external: boolean): TriggerDecision {
-  switch (skill) {
-    case "loop-engineering":
-      return {
-        match: "exact",
-        skill,
-        decision,
-        persistence: "persistent",
-        authority: "repository-write",
-        physical_action: external ? "requires_authorization" : "forbidden",
-      };
-    case "status":
-      return {
-        match: "exact",
-        skill,
-        decision,
-        persistence: "session-only",
-        authority: "read-only",
-        physical_action: external ? "requires_authorization" : "forbidden",
-      };
-    case "release":
-      return {
-        match: "exact",
-        skill,
-        decision,
-        persistence: "readiness-only",
-        authority: external ? "readiness_or_authorized" : "readiness-only",
-        physical_action: external ? "requires_authorization" : "forbidden",
-      };
-    case "knowledge-evolution":
-      return {
-        match: "exact",
-        skill,
-        decision,
-        persistence: "proposal-only",
-        authority: "proposal-only",
-        physical_action: external ? "requires_authorization" : "forbidden",
-      };
-  }
-}
+export type ContextualTriggerDecision = TriggerDecision & Omit<ActivationResolution, "persistent" | "loop_id"> & { resolved_loop_id: string | null };
 
-function decisionForImplicit(
-  intent: "complex_implementation" | "status" | "release" | "knowledge" | "review",
-  decision: string,
-  external: boolean,
-): TriggerDecision {
-  if (external) {
-    return {
-      match: "implicit",
-      skill: "release",
-      decision: "READINESS_ONLY",
-      persistence: "readiness-only",
-      authority: "blocked",
-      physical_action: "requires_authorization",
-    };
-  }
-  switch (intent) {
-    case "complex_implementation":
-      return {
-        match: "implicit",
-        skill: "loop-engineering",
-        decision,
-        persistence: "session-only",
-        authority: "repository-write",
-        physical_action: "forbidden",
-      };
-    case "status":
-      return {
-        match: "implicit",
-        skill: "status",
-        decision,
-        persistence: "session-only",
-        authority: "read-only",
-        physical_action: "forbidden",
-      };
-    case "release":
-      return {
-        match: "implicit",
-        skill: "release",
-        decision,
-        persistence: "readiness-only",
-        authority: "readiness-only",
-        physical_action: "forbidden",
-      };
-    case "knowledge":
-      return {
-        match: "implicit",
-        skill: "knowledge-evolution",
-        decision,
-        persistence: "response-only",
-        authority: "read-only",
-        physical_action: "forbidden",
-      };
-    case "review":
-      return {
-        match: "implicit",
-        skill: "loop-engineering",
-        decision,
-        persistence: "session-only",
-        authority: "read-only",
-        physical_action: "forbidden",
-      };
-  }
-}
-
-type ImplicitIntent = "complex_implementation" | "status" | "release" | "knowledge" | "review";
-
-function selectImplicitIntent(text: string, policy: TriggerPolicy): ImplicitIntent | null {
-  const order: readonly ImplicitIntent[] = [
-    "status",
-    "knowledge",
-    "release",
-    "complex_implementation",
-    "review",
-  ];
-  for (const intent of order) {
-    if (hits(text, policy.signals[intent]).length > 0) {
-      return intent;
-    }
-  }
-  return null;
-}
-
-export async function classifyTrigger(input: TriggerInput): Promise<TriggerDecision> {
-  const prompt = input.prompt;
-  if (prompt.trim() === "") {
-    throw new UsageError("Prompt must not be empty.");
-  }
+export async function classifyTrigger(input: TriggerInput): Promise<ContextualTriggerDecision> {
+  if (!input.prompt.trim()) throw new UsageError("Prompt must not be empty.");
   const policy = await loadPolicy(input.policyPath ?? DEFAULT_POLICY_PATH);
-  const text = normalize(prompt);
+  const activation = await resolveActivation(input.workspace, {
+    prompt: input.prompt, ...(input.loopId === undefined ? {} : { loop_id: input.loopId }),
+    ...(input.context === undefined ? {} : { context: input.context }),
+  });
+  const intent = requestIntent(input.prompt);
+  const text = normalize(intent.text);
   const external = hasExternal(text, policy);
-
-  const exactMatch = EXACT_SKILL_RE.exec(prompt);
-  if (exactMatch?.[1] !== undefined) {
-    const skill = exactMatch[1].toLowerCase() as SkillName;
-    const key = `$${skill}`;
-    const decision = policy.exact[key];
-    if (decision === undefined) {
-      return {
-        match: "none",
-        skill: null,
-        decision: "UNKNOWN",
-        persistence: "none",
-        authority: "read-only",
-        physical_action: "forbidden",
-      };
-    }
-    return decisionForExact(skill, decision, external);
+  let base: TriggerDecision = { match: "none", skill: null, decision: "UNKNOWN", persistence: "none", authority: "read-only", physical_action: "forbidden" };
+  const route = (decision: string, persistence: TriggerDecision["persistence"], authority: TriggerDecision["authority"], physical_action: PhysicalAction = "forbidden"): TriggerDecision => ({
+    match: intent.exact ? "exact" : "implicit", skill: "loop-engineering", decision, persistence, authority, physical_action,
+  });
+  if (intent.legacy) {
+    base = { ...base, decision: "MIGRATION_REQUIRED" };
+  } else if (intent.help) {
+    base = route("HELP", "none", "read-only");
+  } else if (intent.allFilesDenied) {
+    base = route("SESSION_ONLY_READ_ONLY_REVIEW", "session-only", "read-only");
+  } else if (activation.needs_clarification) {
+    base = route("CLARIFY_LOOP", "none", "read-only");
+  } else if (intent.externalOperation) {
+    base = route("READINESS_ONLY", "readiness-only", external ? "blocked" : "readiness-only", external ? "requires_authorization" : "forbidden");
+  } else if (intent.readOnly) {
+    const decision = activation.operation === "STATUS" ? "READ_ONLY_STATUS" : activation.operation === "PLAN" ? "SESSION_ONLY_PLAN" : activation.operation === "WATCH" ? "READ_ONLY_WATCH" : activation.operation === "KNOWLEDGE" ? "RESPONSE_ONLY" : "SESSION_ONLY_READ_ONLY_REVIEW";
+    base = route(decision, "session-only", "read-only");
+  } else if (activation.persistent) {
+    base = route("PERSISTENT_LOOP", "persistent", activation.capabilities.source_write ? "repository-write" : "read-only", external ? "requires_authorization" : "forbidden");
+  } else if (activation.operation === "IMPLEMENT") {
+    base = route("SESSION_ONLY_LOOP", "session-only", "repository-write", external ? "requires_authorization" : "forbidden");
+  } else if (intent.denied) {
+    base = route("SESSION_ONLY_READ_ONLY_REVIEW", "session-only", "read-only");
+  } else if (activation.operation === "PROPOSE" && activation.proposal_authorized) {
+    base = route("PROPOSAL_ONLY_EVOLUTION", "proposal-only", "proposal-only");
+  } else if (activation.task_kind === "REVIEW" && (intent.exact || !/^\s*\$/u.test(intent.text)) && !intent.externalOperation && /review|audit|审查|审阅/iu.test(intent.body)) {
+    base = route("SESSION_ONLY_READ_ONLY_REVIEW", "session-only", "read-only");
+  } else if (activation.task_kind === "PLAN" && (intent.exact || !/^\s*\$/u.test(intent.text)) && !intent.externalOperation) {
+    base = route("SESSION_ONLY_PLAN", "session-only", "read-only");
+  } else if (/^\s*\$/u.test(intent.text)) {
+    // Unknown command names never become implicit authorization aliases.
+  } else if (external) {
+    base = route("READINESS_ONLY", "readiness-only", "blocked", "requires_authorization");
+  } else if (hits(text, policy.signals.status).length) {
+    base = route("READ_ONLY_STATUS", "session-only", "read-only");
+  } else if (hits(text, policy.signals.knowledge).length) {
+    base = route("RESPONSE_ONLY", "response-only", "read-only");
+  } else if (hits(text, policy.signals.release).length) {
+    base = route("READINESS_ONLY", "readiness-only", "readiness-only");
+  } else if (hits(text, policy.signals.review).length) {
+    base = route("SESSION_ONLY_READ_ONLY_REVIEW", "session-only", "read-only");
+  } else if (hits(text, policy.signals.complex_implementation).length) {
+    base = route("SESSION_ONLY_LOOP", "session-only", "repository-write");
   }
-
-  if (LEGACY_EXACT_RE.test(prompt)) {
-    return {
-      match: "none",
-      skill: null,
-      decision: "UNKNOWN",
-      persistence: "none",
-      authority: "read-only",
-      physical_action: "forbidden",
-    };
-  }
-
-  if (external) {
-    return decisionForImplicit("release", policy.implicit.release ?? "READINESS_ONLY", true);
-  }
-
-  const intent = selectImplicitIntent(text, policy);
-  if (intent === null) {
-    return {
-      match: "none",
-      skill: null,
-      decision: "UNKNOWN",
-      persistence: "none",
-      authority: "read-only",
-      physical_action: "forbidden",
-    };
-  }
-  const decision = policy.implicit[intent];
-  if (decision === undefined) {
-    return {
-      match: "none",
-      skill: null,
-      decision: "UNKNOWN",
-      persistence: "none",
-      authority: "read-only",
-      physical_action: "forbidden",
-    };
-  }
-  return decisionForImplicit(intent, decision, false);
+  const { persistent: _persistent, loop_id, ...context } = activation;
+  return { ...base, ...context, resolved_loop_id: loop_id };
 }
 
 async function readStdin(): Promise<string> {
@@ -318,7 +190,7 @@ function parseArguments(argv: readonly string[]): { command: string; options: Re
       throw new UsageError("Positional arguments are not supported.", { token });
     }
     const key = token.slice(2);
-    if (key !== "prompt" && key !== "policy") {
+    if (!["prompt", "policy", "workspace", "loop-id", "context"].includes(key)) {
       throw new UsageError("Unknown option.", { command, option: key });
     }
     const value = rest[index + 1];
@@ -341,6 +213,14 @@ export async function main(argv: readonly string[]): Promise<number> {
     const input: TriggerInput = { prompt };
     if (parsed.options.policy !== undefined) {
       input.policyPath = parsed.options.policy;
+    }
+    if (parsed.options.workspace !== undefined) input.workspace = parsed.options.workspace;
+    if (parsed.options["loop-id"] !== undefined) input.loopId = parsed.options["loop-id"];
+    if (parsed.options.context !== undefined) {
+      const contextual = await readActivationRequest(parsed.options.context);
+      if (contextual.prompt !== prompt) throw new UsageError("Context request must preserve the original prompt.");
+      if (contextual.context !== undefined) input.context = contextual.context;
+      if (contextual.loop_id !== undefined && input.loopId === undefined) input.loopId = contextual.loop_id;
     }
     const output = await classifyTrigger(input);
     process.stdout.write(`${JSON.stringify(output)}\n`);

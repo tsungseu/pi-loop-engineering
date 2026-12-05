@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "loop-engineering": [
+    "pi-biped-cerebellum-engineer",
+    "pi-biped-cerebellum-engineer-difficult",
+    "pi-environment-reviewer",
+    "pi-explorer",
+    "pi-explorer-difficult",
+    "pi-reviewer",
+    "pi-reviewer-difficult",
+    "pi-robot-brain-engineer",
+    "pi-robot-brain-engineer-difficult",
+    "pi-robot-data-algorithm",
+    "pi-robot-data-algorithm-difficult",
+    "pi-robot-data-collector",
+    "pi-robot-data-collector-difficult",
+    "pi-safety-reviewer",
+    "pi-worker",
+    "pi-worker-difficult"
+  ]
+}
