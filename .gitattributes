@@ -1,0 +1,2 @@
+# Keep committed runtime bundles and generated artifacts reproducible on every OS.
+* text=auto eol=lf
