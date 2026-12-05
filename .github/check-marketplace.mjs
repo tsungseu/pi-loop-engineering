@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import { readFile, stat } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const readJson = async path => JSON.parse(await readFile(path, 'utf8'));
+const market = await readJson(resolve(root, '.agents/plugins/marketplace.json'));
+assert.equal(market.name, 'uai-scaling-plugins');
+const loop = market.plugins.find(plugin => plugin.name === 'loop-engineering');
+assert.equal(loop?.source.source, 'local');
+assert.equal(loop.source.path, './plugins/loop-engineering');
+const pluginRoot = resolve(root, loop.source.path);
+const manifest = await readJson(resolve(pluginRoot, '.codex-plugin/plugin.json'));
+assert.equal(manifest.name, loop.name);
+const skill = resolve(pluginRoot, manifest.skills, 'loop-engineering/SKILL.md');
+assert.match(await readFile(skill, 'utf8'), /^name: loop-engineering$/m);
+assert.equal(resolve(dirname(skill), '../..'), pluginRoot);
+assert.ok((await stat(resolve(pluginRoot, 'dist/cli/triggerctl.js'))).isFile());
+console.log('Marketplace source, plugin manifest, skill and runtime entry point verified.');

@@ -6,7 +6,7 @@ Loop Engineering is a project-local engineering orchestration and evidence contr
 
 - `$loop-engineering` is the single public entry. Plan, review, status, watch, knowledge and resume are modes, not separate authority surfaces or promised host slash registrations.
 - Explicit scoped implementation grants persistent engineering, proposals, reviewed knowledge adoption and bounded plan revision by default; user denial or limits take precedence. Discovery alone stays session-only. Empty, quoted, explanatory and obsolete commands cannot bootstrap a Loop.
-- Current authorization grants, policies and proposals require v2. Prior versions and old commands are rejected with migration guidance; there is no compatibility adapter that upgrades authority. Existing evidence and baseline backups must be preserved.
+- Current authorization grants require v3. Project policies and knowledge proposals require v2. Prior versions and old commands are rejected with migration guidance; there is no compatibility adapter that upgrades authority. Existing evidence and baseline backups must be preserved.
 - Plan/status/watch/knowledge queries do not acquire implementation authority. Continuing work requires the verified current task, repository, scope and grant.
 - Knowledge adoption is advisory project memory, not permission to execute a procedure or change code, AGENTS, Skills, policy or global memories. No global/external knowledge synchronization is provided.
 

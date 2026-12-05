@@ -39,3 +39,9 @@ node_modules/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Local planning notes
+.superpowers/
+findings.md
+progress.md
+task_plan.md
